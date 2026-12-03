@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { GitHubProvider } from '../src/providers/github.ts'
-import { hasResourceFault } from '../src/providers/github-schemas.ts'
 import { createProviderContext } from '../src/providers/index.ts'
 import { licensePresentation, normalizeLicense } from '../src/licenses.ts'
 import { calculateProjectRank } from '../src/projects.ts'
@@ -10,9 +9,6 @@ import type { Project } from '../src/model.ts'
 
 const now = new Date('2026-12-03T00:00:00Z')
 const project: Project = { name: 'repo', github_id: 'owner/repo' }
-const resourceEnvelope = {
-  errors: [{ message: 'Resource limits for this query exceeded.' }]
-}
 const overflow =
   'The history or contributor list is too large to list contributors for this repository via the API.'
 const committedDate = '2026-11-25T00:00:00Z'
@@ -33,26 +29,9 @@ function repository(extra: Record<string, unknown> = {}) {
     closedIssues: { totalCount: 32 },
     pullRequests: { totalCount: 7 },
     defaultBranchRef: {
-      target: {
-        committedDate,
-        history: { totalCount: 80 },
-        recent: { totalCount: 16 }
-      }
+      target: { committedDate }
     },
-    releases: {
-      totalCount: 2,
-      pageInfo: { hasNextPage: false },
-      nodes: [90, 30].map((downloadCount, index) => ({
-        publishedAt: index ? '2026-08-03T00:00:00Z' : '2026-09-03T00:00:00Z',
-        tagName: index ? 'v1.0.0' : 'v2.0.0',
-        isDraft: false,
-        isPrerelease: false,
-        releaseAssets: {
-          nodes: [{ downloadCount }],
-          pageInfo: { hasNextPage: false }
-        }
-      }))
-    },
+    releases: { totalCount: 2 },
     ...extra
   }
 }
@@ -75,6 +54,7 @@ type Handler = (
 function fixture(
   options: {
     repo?: ReturnType<typeof repository>
+    releases?: unknown
     calls?: string[]
     handle?: Handler
   } = {}
@@ -93,20 +73,11 @@ function fixture(
         query: string
         variables: { since?: string }
       }
-      const core = !body.query.includes('history')
-      if (!core) assert.match(body.variables.since!, /^2026-09/)
+      assert.doesNotMatch(body.query, /history|releaseAssets/)
+      assert.equal(body.variables.since, undefined)
       return Response.json({
         data: {
-          repository: core
-            ? {
-                ...repo,
-                defaultBranchRef:
-                  repo.defaultBranchRef === null
-                    ? null
-                    : { target: { committedDate } },
-                releases: { totalCount: repo.releases.totalCount }
-              }
-            : repo
+          repository: repo
         }
       })
     }
@@ -121,6 +92,8 @@ function fixture(
     }
     if (url.pathname.endsWith('/commits')) {
       assert.equal(url.searchParams.get('per_page'), '1')
+      if (url.searchParams.has('since'))
+        assert.match(url.searchParams.get('since')!, /^2026-09/)
       return Response.json(
         [{ commit: { committer: { date: committedDate } } }],
         {
@@ -132,28 +105,27 @@ function fixture(
         }
       )
     }
-    if (url.pathname.endsWith('/releases')) return Response.json(restReleases)
+    if (url.pathname.endsWith('/releases'))
+      return Response.json(options.releases ?? restReleases)
     throw new Error(`Unexpected fixture request ${url.pathname}`)
   }
 }
 function provider(deps: Dependencies = {}) {
-  return new GitHubProvider('private-token', { retries: 0, ...deps })
-}
-function full(init?: RequestInit): boolean {
-  return String(init?.body).includes('history')
-}
-function recovering(options: Parameters<typeof fixture>[0] = {}): typeof fetch {
-  return fixture({
-    ...options,
-    handle: async (url, init) => {
-      if (url.pathname === '/graphql' && full(init))
-        return Response.json(resourceEnvelope)
-      return options.handle?.(url, init)
+  let time = 0
+  return new GitHubProvider(
+    'private-token',
+    { retries: 0, ...deps },
+    {
+      now: () => time,
+      sleep: async (ms, signal) => {
+        signal?.throwIfAborted()
+        time += ms
+      }
     }
-  })
+  )
 }
 
-test('authenticated full query preserves maxima, zeros, licenses, rank inputs and per-repo caching without mutating callers', async () => {
+test('deterministic core and REST requests preserve maxima, zeros, licenses, rank inputs and per-repo caching without mutating callers', async () => {
   const calls: string[] = []
   const source = provider({ fetch: fixture({ calls }) })
   const input: Project = {
@@ -183,7 +155,8 @@ test('authenticated full query preserves maxima, zeros, licenses, rank inputs an
     ).license,
     'MIT'
   )
-  assert.equal(calls.length, 3)
+  assert.equal(calls.length, 6)
+  assert.equal(calculateProjectRank(result, now), 14)
   assert.deepEqual(input, original)
 })
 
@@ -227,7 +200,7 @@ test('actual license file evidence is cached, explicit URLs win, NOASSERTION rem
   )
   assert.equal(explicit.license_url, 'https://example.org/custom')
   assert.equal(explicit.license, 'Apache-2.0')
-  assert.equal(calls.length, 3)
+  assert.equal(calls.length, 6)
 })
 
 test('optional license 404 never quarantines a repository', async () => {
@@ -271,6 +244,9 @@ test('blank, partial, malformed and unknown mixed GraphQL envelopes fail closed 
     {},
     { data: { repository: null } },
     { data: { repository: {} } },
+    { errors: [{ message: 'Resource limits for this query exceeded.' }] },
+    { errors: [{ type: 'RESOURCE_LIMITS_EXCEEDED' }] },
+    { errors: [{ type: 'MAX_NODE_LIMIT_EXCEEDED' }] },
     {
       data: { repository: repository() },
       errors: [{ message: 'secret-unrecognized' }]
@@ -311,13 +287,11 @@ test('selected remote numeric, dates, nested objects and arrays stay strict', as
     { releases: null },
     { releases: {} },
     { releases: { totalCount: -1, nodes: [] } },
-    { releases: { totalCount: 0, nodes: {} } },
     { defaultBranchRef: undefined },
     { licenseInfo: undefined },
     { licenseInfo: { spdxId: {} } },
     { description: {} },
     { homepageUrl: {} },
-    { releases: { totalCount: 1, nodes: [{ isDraft: 'false' }] } },
     { defaultBranchRef: { target: {} } },
     { defaultBranchRef: { target: { history: { totalCount: 1 } } } }
   ])
@@ -332,13 +306,13 @@ test('selected remote numeric, dates, nested objects and arrays stay strict', as
 
 test('null assets, missing metrics and nullable branches are unknown, never fabricated zero', async () => {
   for (const releases of [
-    { totalCount: 0, nodes: null },
-    { totalCount: 1, nodes: [null] },
-    { totalCount: 1, nodes: [{ releaseAssets: { nodes: [null] } }] },
-    { totalCount: 1, nodes: [{ releaseAssets: { nodes: [{}] } }] }
+    [null],
+    [{}],
+    [{ assets: [null] }],
+    [{ assets: [{}] }]
   ]) {
     const result = await provider({
-      fetch: fixture({ repo: repository({ defaultBranchRef: null, releases }) })
+      fetch: fixture({ repo: repository({ defaultBranchRef: null }), releases })
     }).enrich(
       { ...project, monthly_downloads: 12, github_release_downloads: 40 },
       now
@@ -352,21 +326,20 @@ test('null assets, missing metrics and nullable branches are unknown, never fabr
 test('empty releases prove a real zero', async () => {
   const result = await provider({
     fetch: fixture({
-      repo: repository({
-        releases: { totalCount: 0, nodes: [], pageInfo: { hasNextPage: false } }
-      })
+      repo: repository({ releases: { totalCount: 0 } }),
+      releases: []
     })
   }).enrich(project, now)
   assert.equal(result.github_release_downloads, 0)
   assert.equal(result.monthly_downloads, undefined)
 })
 
-test('canonical identities route every full/reduced followup without mutating the YAML identity or rank', async () => {
-  for (const reduced of [false, true]) {
+test('canonical identities route every followup without mutating the YAML identity or rank', async () => {
+  {
     const calls: string[] = []
     const repo = repository({ nameWithOwner: 'canonical/Repo' })
     const result = await provider({
-      fetch: (reduced ? recovering : fixture)({ repo, calls })
+      fetch: fixture({ repo, calls })
     }).enrich(project, now)
     assert.equal(result.github_id, 'owner/repo')
     assert.equal(result.updated_github_id, 'canonical/Repo')
@@ -404,44 +377,10 @@ test('canonical identities route every full/reduced followup without mutating th
   )
 })
 
-test('resource recovery returns exactly the same fresh metrics/rank as the full query', async () => {
-  const calls: string[] = []
-  const source = { ...project, monthly_downloads: 10 }
-  const complete = await provider({ fetch: fixture() }).enrich(source, now)
-  const recovered = await provider({ fetch: recovering({ calls }) }).enrich(
-    source,
-    now
-  )
-  assert.deepEqual(recovered, complete)
-  assert.equal(
-    calculateProjectRank(recovered, now),
-    calculateProjectRank(complete, now)
-  )
-  assert.equal(calls.filter((call) => call.startsWith('/graphql')).length, 2)
-  assert.equal(calls.filter((call) => call.includes('/releases?')).length, 1)
-})
-
-test('resource classifier accepts only verified codes or exact normalized resource messages', () => {
-  for (const errors of [
-    [{ type: 'MAX_NODE_LIMIT_EXCEEDED' }],
-    [{ type: 'RESOURCE_LIMITS_EXCEEDED' }],
-    [{ message: ' Resource limits for this query exceeded! ' }]
-  ])
-    assert.equal(hasResourceFault({ errors }), true)
-  for (const errors of [
-    [],
-    [{ type: 'RATE_LIMITED' }],
-    [{ type: 'FORBIDDEN' }],
-    [{ type: 'MAX_NODE_LIMIT_EXCEEDED' }, { type: 'UNKNOWN' }],
-    [{ message: 'Resource limits for this query exceeded and secret' }]
-  ])
-    assert.equal(hasResourceFault({ errors }), false)
-})
-
-test('reduced queries skip commit routes for null branches; malformed core or later REST failures never merge partial data', async () => {
+test('null branches skip commit routes; malformed core or later REST failures never merge partial data', async () => {
   const calls: string[] = []
   const result = await provider({
-    fetch: recovering({ repo: repository({ defaultBranchRef: null }), calls })
+    fetch: fixture({ repo: repository({ defaultBranchRef: null }), calls })
   }).enrich(project, now)
   assert.equal(result.commit_count, undefined)
   assert.ok(!calls.some((call) => call.includes('/commits')))
@@ -450,7 +389,7 @@ test('reduced queries skip commit routes for null branches; malformed core or la
     const before = structuredClone(input)
     await assert.rejects(
       provider({
-        fetch: recovering({
+        fetch: fixture({
           handle: (url) => {
             if (target === 'core' && url.pathname === '/graphql')
               return Response.json({ data: { repository: {} } })
@@ -602,12 +541,11 @@ test('ambiguous NOT_FOUND or identical bodies on non-200/auth/tail responses are
 })
 
 test('more than 100 releases are paged from the canonical route using embedded assets', async () => {
-  for (const reduced of [false, true]) {
+  {
     const calls: string[] = []
     const repo = repository({ nameWithOwner: 'canonical/repo' })
-    repo.releases.pageInfo.hasNextPage = true
     repo.releases.totalCount = 101
-    const fetch = (reduced ? recovering : fixture)({
+    const fetch = fixture({
       repo,
       calls,
       handle: (url) => {
@@ -637,23 +575,11 @@ test('more than 100 releases are paged from the canonical route using embedded a
   }
 })
 
-test('asset truncation in GraphQL switches to the REST release listing', async () => {
-  const repo = repository()
-  repo.releases.nodes[0].releaseAssets.pageInfo.hasNextPage = true
-  const calls: string[] = []
-  const result = await provider({ fetch: fixture({ repo, calls }) }).enrich(
-    project,
-    now
-  )
-  assert.equal(result.github_release_downloads, 120)
-  assert.equal(calls.filter((call) => call.includes('/releases?')).length, 1)
-})
-
 test('release pagination that does not advance fails closed', async () => {
   for (const page of [1, 0]) {
     await assert.rejects(
       provider({
-        fetch: recovering({
+        fetch: fixture({
           handle: (url) =>
             url.pathname.endsWith('/releases')
               ? Response.json([], { headers: link(url.pathname, page) })
@@ -668,7 +594,7 @@ test('release pagination that does not advance fails closed', async () => {
 test('null or malformed embedded asset counts stay unknown or reject', async () => {
   for (const assets of [null, [null], [{}], [{ download_count: null }]]) {
     const result = await provider({
-      fetch: recovering({
+      fetch: fixture({
         handle: (url) =>
           url.pathname.endsWith('/releases')
             ? Response.json([{ published_at: '2026-09-03', assets }])
@@ -680,11 +606,32 @@ test('null or malformed embedded asset counts stay unknown or reject', async () 
   for (const assets of [{}, ['bad'], [{ download_count: -1 }]])
     await assert.rejects(
       provider({
-        fetch: recovering({
+        fetch: fixture({
           handle: (url) =>
             url.pathname.endsWith('/releases')
               ? Response.json([{ assets }])
               : undefined
+        })
+      }).enrich(project, now),
+      /Invalid GitHub releases/
+    )
+})
+
+test('selected REST release dates, flags, counts and containers stay strict', async () => {
+  for (const body of [
+    {},
+    [{ published_at: 'bad' }],
+    [{ draft: 'false' }],
+    [{ prerelease: 0 }],
+    [{ assets: [{ download_count: '1' }] }],
+    [{ assets: [{ download_count: 1.5 }] }],
+    [{ tag_name: 1 }]
+  ])
+    await assert.rejects(
+      provider({
+        fetch: fixture({
+          handle: (url) =>
+            url.pathname.endsWith('/releases') ? Response.json(body) : undefined
         })
       }).enrich(project, now),
       /Invalid GitHub releases/
@@ -760,22 +707,24 @@ test('primary rate limits wait for reset and recover; long waits fail', async ()
   assert.equal(calls, 1)
 })
 
-test('GraphQL server errors fall back to the reduced query; transport errors do not', async () => {
+test('GraphQL server and transport errors fail without fallback', async () => {
   const calls: string[] = []
   const warnings: string[] = []
-  const result = await provider({
-    warn: (message) => warnings.push(message),
-    fetch: fixture({
-      calls,
-      handle: (url, init) =>
-        url.pathname === '/graphql' && full(init)
-          ? Response.json({ message: 'Bad gateway' }, { status: 502 })
-          : undefined
-    })
-  }).enrich(project, now)
-  assert.equal(result.commit_count, 80)
-  assert.match(warnings[0], /server-error HTTP 502/)
-  assert.equal(calls.filter((call) => call.startsWith('/graphql')).length, 2)
+  await assert.rejects(
+    provider({
+      warn: (message) => warnings.push(message),
+      fetch: fixture({
+        calls,
+        handle: (url) =>
+          url.pathname === '/graphql'
+            ? Response.json({ message: 'Bad gateway' }, { status: 502 })
+            : undefined
+      })
+    }).enrich(project, now),
+    /HTTP 502/
+  )
+  assert.deepEqual(warnings, [])
+  assert.equal(calls.filter((call) => call.startsWith('/graphql')).length, 1)
   const failure = new TypeError('fetch failed')
   await assert.rejects(
     provider({
@@ -784,8 +733,9 @@ test('GraphQL server errors fall back to the reduced query; transport errors do 
       }
     }).enrich(project, now),
     (error: Error) =>
-      /GitHub metadata request failed for owner\/repo/.test(error.message) &&
-      error.cause !== undefined
+      /GitHub core metadata request failed for owner\/repo/.test(
+        error.message
+      ) && error.cause !== undefined
   )
 })
 
