@@ -53,10 +53,11 @@ function presentationUrl(
 
 function projectUrl(
   project: Project,
+  config: Config,
   presentations: readonly ProviderPresentation[]
 ): string | undefined {
   return (
-    url(project.homepage) ??
+    (config.use_homepage ? url(project.homepage) : undefined) ??
     presentations
       .map((presentation) => presentationUrl(project, presentation))
       .find(Boolean)
@@ -169,7 +170,7 @@ function row(
   const roundedWidth =
     width % 1 === 0.5 ? Math.round(width / 2) * 2 : Math.round(width)
   const desc = description(project, config, roundedWidth)
-  const href = projectUrl(project, presentations)
+  const href = projectUrl(project, config, presentations)
   const name = href
     ? `<a href="${html(href)}">${html(project.name)}</a>`
     : html(project.name)

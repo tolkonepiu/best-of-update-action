@@ -90,6 +90,80 @@ test('README retains filtered projects in collapsed sections while every changes
   assert.equal(rows.find((project) => project.name === 'excluded')?.show, false)
 })
 
+test('hide_archived retains collapsed README rows and CSV but excludes archives from all changes', async (t) => {
+  const root = await workspace(t)
+  await writeFile(
+    path.join(root, 'projects.yaml'),
+    fixture.replace('configuration:', 'configuration:\n  hide_archived: true') +
+      `
+  - name: archived-standalone
+    archived: true
+    projectrank: 20
+    show: true
+  - name: archived-resource
+    archived: true
+    resource: true
+  - name: collection
+    group: true
+    group_id: collection
+    projectrank: 20
+    projects:
+      - name: archived-child
+        archived: true
+        projectrank: 20
+      - name: healthy-child
+        projectrank: 20
+  - name: archived-heading
+    archived: true
+    group: true
+    group_id: archived
+    projectrank: 20
+    projects:
+      - name: heading-child
+        projectrank: 20
+`
+  )
+  await mkdir(path.join(root, 'history'))
+  await writeFile(
+    path.join(root, 'history/2026-12-02_projects.csv'),
+    writeHistory([
+      { name: 'visible', projectrank: 19, show: true },
+      { name: 'archived-standalone', projectrank: 19, show: true }
+    ])
+  )
+  const result = await run({ workspace: root, now, providers: [] })
+  const readme = await readFile(path.join(root, result.output_file), 'utf8')
+  const collapsed = readme.slice(readme.indexOf('Show 4 hidden projects...'))
+  assert.ok(collapsed.startsWith('Show 4 hidden projects...'))
+  for (const name of [
+    'archived-standalone',
+    'archived-resource',
+    'archived-heading'
+  ])
+    assert.ok(collapsed.includes(`<b>${name}</b>`), name)
+  assert.ok(!readme.includes('archived-child'))
+  assert.ok(!readme.includes('heading-child'))
+  assert.ok(readme.includes('healthy-child'))
+  assert.ok(readme.includes("1 projects are hidden because they don't fulfill"))
+  for (const file of [result.updates_file, 'history/2026-12-03_changes.md']) {
+    const markdown = await readFile(path.join(root, file), 'utf8')
+    assert.ok(markdown.includes('visible'), file)
+    assert.ok(markdown.includes('healthy-child'), file)
+    assert.ok(!markdown.includes('archived-'), file)
+    assert.ok(!markdown.includes('heading-child'), file)
+  }
+  const rows = parseHistory(
+    await readFile(path.join(root, result.history_file), 'utf8')
+  )
+  assert.equal(rows.length, 9)
+  for (const project of rows.filter((project) => project.archived))
+    assert.equal(project.show, false, project.name)
+  assert.equal(
+    rows.find((project) => project.name === 'healthy-child')!.show,
+    true
+  )
+})
+
 for (const [status, withHistory] of [
   ['not_found', false],
   ['not_found', true],

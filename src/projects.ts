@@ -89,6 +89,7 @@ const dates = [
 
 function eligible(project: Project, config: Config, now: Date): boolean {
   if (!project.name || project.ignore || project.show === false) return false
+  if (config.hide_archived && project.archived === true) return false
   if ((project.description?.length ?? 0) < config.min_description_length)
     return false
   if (

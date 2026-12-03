@@ -32,6 +32,23 @@ projects: []
   assert.deepEqual(parsed.categories, [{ category: 'others', title: 'Others' }])
 })
 
+test('homepage links and archived filtering are opt-in boolean options', () => {
+  for (const key of ['use_homepage', 'hide_archived'] as const) {
+    assert.equal(defaultConfig[key], false)
+    assert.equal(parseDocument('projects: []').configuration[key], false)
+    for (const value of [true, false])
+      assert.equal(
+        parseDocument(`configuration: {${key}: ${value}}\nprojects: []`)
+          .configuration[key],
+        value
+      )
+    for (const value of ['"true"', '1', 'null'])
+      assert.throws(() =>
+        parseDocument(`configuration: {${key}: ${value}}\nprojects: []`)
+      )
+  }
+})
+
 test('group IDs normalize once without rewriting package IDs or project names', () => {
   const parsed = parseDocument(`
 projects:

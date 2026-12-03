@@ -128,6 +128,7 @@ Unknown configuration keys and invalid values are errors. See
 |---|---|
 | `min_projectrank`, `min_stars`, `min_description_length` | 10, 100, 10 |
 | `require_license`, `require_repo`, `require_homepage` | true, false, true |
+| `use_homepage`, `hide_archived` | false, false |
 | `project_inactive_months`, `project_dead_months`, `project_new_months` | 6, 12, 6 |
 | `allowed_licenses` | Built-in list of 14 licenses; `[all]` allows any |
 | `output_file`, `projects_history_folder` | `README.md`, `history`; null disables history |
@@ -144,6 +145,17 @@ Zero month windows disable their age checks. Calculated ranks never fall below
 zero. Filters apply equally to main entries, group
 children, and recent changes. `show: true` does not bypass them. Resources have
 rank zero and must also meet the configured filters.
+
+Project names link to a repository or package page by default. Set
+`use_homepage: true` to prefer the project's homepage instead, falling back to
+the provider link if the homepage is missing or invalid. Homepage-only entries,
+including resources, have plain-text names unless this option is enabled.
+Homepage collection, ranking, and `require_homepage` are unaffected.
+
+Set `hide_archived: true` to filter archived repositories, including group
+children. Like other filtered entries, they remain in CSV history and collapsed
+README sections (or the group's hidden-project count), but not in recent changes.
+Repositories with an unknown archive status are not excluded by this option.
 
 Header and footer files are trusted user Markdown. Supported placeholders:
 `{project_count}`, `{category_count}`, and `{stars_count}`. Their content is not

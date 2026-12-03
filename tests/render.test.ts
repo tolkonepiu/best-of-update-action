@@ -131,6 +131,7 @@ test('list options: categories, TOC, legend, labels, status, description, instal
 
 test('malicious metadata is escaped; invalid or missing href renders plain name', () => {
   const doc = document()
+  doc.configuration.use_homepage = true
   const malicious = renderList(
     doc,
     [
@@ -178,6 +179,64 @@ test('malicious metadata is escaped; invalid or missing href renders plain name'
   assert.match(malicious, /https:\/\/github.com\/owner\/repo/)
   assert.match(malicious, /https:\/\/www.npmjs.com\/package\/%40scope\/pkg/)
   assert.match(malicious, /%3Cscript%3E/)
+})
+
+test('homepage preference is opt-in across shared rows and changes, with provider fallback', () => {
+  const doc = document()
+  const projects: Project[] = [
+    { name: 'Main', github_id: 'owner/repo', npm_id: 'pkg' },
+    { name: 'Hidden', github_id: 'owner/repo', show: false },
+    { name: 'Resource', resource: true },
+    { name: 'Homepage only' },
+    { name: 'Group', group: true, group_id: 'g' },
+    { name: 'Child', group_id: 'g', npm_id: 'pkg' }
+  ].map((project) => ({ ...project, homepage: 'https://example.org/home' }))
+  const fallbacks = [
+    'https://github.com/owner/repo',
+    'https://github.com/owner/repo',
+    undefined,
+    undefined,
+    undefined,
+    'https://www.npmjs.com/package/pkg'
+  ]
+  for (const useHomepage of [false, true]) {
+    doc.configuration.use_homepage = useHomepage
+    const list = renderList(doc, projects, { now })
+    const changes = renderChanges(
+      { up: [], down: [], added: projects },
+      doc,
+      now
+    )
+    for (const [index, project] of projects.entries()) {
+      const href = useHomepage ? project.homepage : fallbacks[index]
+      const name = href
+        ? `<b><a href="${href}">${project.name}</a></b>`
+        : `<b>${project.name}</b>`
+      assert.ok(list.includes(name), name)
+      assert.equal(changes.includes(name), project.show !== false, name)
+    }
+    if (!useHomepage)
+      for (const output of [list, changes])
+        assert.ok(!output.includes('https://example.org/home'))
+  }
+  const invalid = [
+    { name: 'Invalid', homepage: 'javascript:evil', github_id: 'owner/repo' },
+    { name: 'Missing homepage', npm_id: 'pkg' }
+  ]
+  for (const output of [
+    renderList(doc, invalid, { now }),
+    renderChanges({ up: [], down: [], added: invalid }, doc, now)
+  ]) {
+    assert.ok(
+      output.includes('<a href="https://github.com/owner/repo">Invalid</a>')
+    )
+    assert.ok(
+      output.includes(
+        '<a href="https://www.npmjs.com/package/pkg">Missing homepage</a>'
+      )
+    )
+    assert.ok(!output.includes('javascript:'))
+  }
 })
 
 test('visible projects passed to list and changes exclude filtered children', () => {
@@ -297,6 +356,7 @@ test('README restores ordinary hidden projects but changes and all output omit u
 
 test('legacy hidden and grouped README fixture and visible-only changes', () => {
   const doc = document()
+  doc.configuration.use_homepage = true
   doc.categories = [
     { category: 'tools', title: 'Tools', subtitle: 'Fixture category' },
     { category: 'empty', title: 'Empty hidden category' }
@@ -729,6 +789,7 @@ test('compact counts, source metrics, dates and prepared description appear in d
 
 test('matches original prepared GitHub and registry fixture with safe URL substitutions', () => {
   const doc = document()
+  doc.configuration.use_homepage = true
   doc.categories = [{ category: 'tools', title: 'Tools' }]
   doc.labels = []
   doc.configuration = {
@@ -854,6 +915,7 @@ test('ASCII description processing strips unicode before final punctuation', () 
 
 test('legacy resource and provider install oracle with robust category heading', () => {
   const doc = document()
+  doc.configuration.use_homepage = true
   doc.categories = [{ category: 'Tools_ID', title: 'Tools' }]
   doc.configuration = {
     ...doc.configuration,
@@ -935,6 +997,7 @@ test('legacy resource and provider install oracle with robust category heading',
 
 test('legacy dynamic description width does not count labels as a license', () => {
   const doc = document()
+  doc.configuration.use_homepage = true
   doc.configuration.hide_project_license = true
   doc.configuration.max_description_length = 55
   const output = renderChanges(
