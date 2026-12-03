@@ -3,7 +3,11 @@
   extends: ['config:best-practices', ':pinVersions'],
   dependencyDashboard: false,
   packageRules: [
-    { matchManagers: ['npm'], bumpVersion: 'patch' },
+    {
+      matchManagers: ['npm'],
+      matchDepTypes: ['dependencies'],
+      bumpVersion: 'patch'
+    },
     {
       matchUpdateTypes: [
         'minor',

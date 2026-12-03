@@ -21,56 +21,12 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
       - name: Push immutable version tag
         id: version
-        shell: bash
         env:
           BEFORE: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          version=$(node -e '
-            const { version } = JSON.parse(require("fs").readFileSync("package.json", "utf8"))
-            const number = "(0|[1-9][0-9]*)"
-            const identifier = "(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
-            const semver = new RegExp("^" + number + "\\." + number + "\\." + number + "(?:-" + identifier + "(?:\\." + identifier + ")*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$")
-            if (typeof version !== "string" || semver.exec(version)?.[0] !== version) throw new Error("Invalid package version")
-            console.log(version)
-          ')
-          previous=''
-          if [[ ! "$BEFORE" =~ ^0+$ ]]; then
-            git fetch --no-tags --depth=1 origin "$BEFORE"
-            if git cat-file -e "$BEFORE:package.json"; then
-              previous=$(git show "$BEFORE:package.json" | node -e '
-                let json = ""; process.stdin.on("data", chunk => json += chunk)
-                process.stdin.on("end", () => console.log(JSON.parse(json).version ?? ""))
-              ')
-            fi
-          fi
-          if [[ "$version" == "$previous" ]]; then
-            exit 0
-          fi
-          tag="v$version"
-          if git ls-remote --exit-code --tags origin "refs/tags/$tag"; then
-            git fetch --no-tags --depth=1 origin "refs/tags/$tag:refs/tags/$tag"
-            if [[ "$(git rev-parse "$tag^{commit}")" != "$GITHUB_SHA" ]]; then
-              echo "Version tag already points to another commit: $tag" >&2
-              exit 1
-            fi
-          else
-            status=$?
-            if [[ "$status" != 2 ]]; then exit "$status"; fi
-            git tag "$tag" "$GITHUB_SHA"
-            git push origin "refs/tags/$tag:refs/tags/$tag"
-          fi
-          # The additional-tags action uses the last local tag and force-pushes all local tags.
-          git fetch --no-tags --depth=1 origin refs/heads/main
-          current=$(git show FETCH_HEAD:package.json | node -e '
-            let json = ""; process.stdin.on("data", chunk => json += chunk)
-            process.stdin.on("end", () => console.log(JSON.parse(json).version))
-          ')
-          if [[ "$current" == "$version" ]]; then
-            echo 'aliases=true' >> "$GITHUB_OUTPUT"
-          fi
+        run: node scripts/release.ts
       - name: Update major and minor tags
         if: steps.version.outputs.aliases == 'true'
         uses: vweevers/additional-tags-action@v2
