@@ -3,6 +3,23 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { parse } from 'yaml'
 
+function assertSetupNode(step: { uses: string; with: unknown }) {
+  assert.match(step.uses, /^actions\/setup-node@\S+$/)
+  assert.deepEqual(step.with, {
+    'node-version': '24',
+    'package-manager-cache': false
+  })
+}
+
+for (const ref of ['v6', '0123456789abcdef0123456789abcdef01234567']) {
+  test(`setup-node contract accepts ${ref}`, () => {
+    assertSetupNode({
+      uses: `actions/setup-node@${ref}`,
+      with: { 'node-version': '24', 'package-manager-cache': false }
+    })
+  })
+}
+
 test('composite action installs locally and runs native source in the consumer workspace', async () => {
   const action = parse(
     await readFile(new URL('../action.yml', import.meta.url), 'utf8')
@@ -13,10 +30,7 @@ test('composite action installs locally and runs native source in the consumer w
   assert.equal(action.runs.using, 'composite')
   assert.equal(action.runs.steps.length, 3)
   const [setup, install, generate] = action.runs.steps
-  assert.deepEqual(setup, {
-    uses: 'actions/setup-node@v6',
-    with: { 'node-version': '24', 'package-manager-cache': false }
-  })
+  assertSetupNode(setup)
   assert.deepEqual(install, {
     shell: 'bash',
     'working-directory': '${{ github.action_path }}',

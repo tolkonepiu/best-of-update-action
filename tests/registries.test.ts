@@ -3,6 +3,8 @@ import test from 'node:test'
 import { createMetadataProviders } from '../src/providers/index.ts'
 import type { Clock, Dependencies } from '../src/http.ts'
 import type { Project } from '../src/model.ts'
+import { defaultConfig } from '../src/config.ts'
+import { renderList } from '../src/render.ts'
 
 async function enrichPackages(
   project: Project,
@@ -87,6 +89,47 @@ test('scoped npm ID encoded at fixed origins; package license never overrides Gi
   )
 })
 
+for (const [id, normalized] of [
+  ['Django', 'django'],
+  ['Foo__bar.BAZ', 'foo-bar-baz'],
+  ['Foo-_.BAR', 'foo-bar']
+]) {
+  test(`PyPI Stats normalizes ${id} without changing project identity`, async () => {
+    const urls: string[] = []
+    const warnings: string[] = []
+    const project: Project = {
+      name: id,
+      pypi_id: id,
+      pypi_monthly_downloads: 2,
+      monthly_downloads: 7,
+      metadata: { monthly_download_sources: { pypi: 2 } }
+    }
+    const original = structuredClone(project)
+    const result = await enrichPackages(project, now, {
+      clock: virtualClock(),
+      warn: (message) => warnings.push(message),
+      fetch: async (input) => {
+        const url = String(input)
+        urls.push(url)
+        if (url === `https://pypi.org/pypi/${id}/json`)
+          return Response.json({ info: {} })
+        if (url === `https://pypistats.org/api/packages/${normalized}/recent`)
+          return Response.json({ data: { last_month: 20 } })
+        return new Response(null, { status: 404 })
+      }
+    })
+    assert.deepEqual(urls, [
+      `https://pypi.org/pypi/${id}/json`,
+      `https://pypistats.org/api/packages/${normalized}/recent`
+    ])
+    assert.equal(result.pypi_id, id)
+    assert.equal(result.pypi_monthly_downloads, 20)
+    assert.equal(result.monthly_downloads, 25)
+    assert.deepEqual(warnings, [])
+    assert.deepEqual(project, original)
+  })
+}
+
 test('source accumulation adds once and retains manual base across repeat enrichment', async () => {
   const deps: Dependencies = {
     fetch: async (input) => {
@@ -150,8 +193,39 @@ test('Conda and Docker age averages, stars, Greasy Fork fan score, canonical Mav
   assert.equal(p.star_count, 3)
   assert.equal(p.greasy_fork_fan_score, -2)
   assert.equal(p.greasy_fork_total_installs, 0)
-  assert.equal(p.maven_url, 'https://search.maven.org/artifact/a.b/c')
+  assert.equal(p.maven_url, 'https://central.sonatype.com/artifact/a.b/c')
   assert.equal(p.go_url, 'https://pkg.go.dev/example.org/a')
+})
+
+test('Maven enrichment and rendering use canonical encoded links and preserve manual URLs', async () => {
+  for (const manual of [undefined, 'https://example.org/manual']) {
+    const project: Project = {
+      name: 'Maven',
+      maven_id: 'a.b:c+d',
+      maven_url: manual
+    }
+    const result = await enrichPackages(project, now)
+    const expected = manual ?? 'https://central.sonatype.com/artifact/a.b/c%2Bd'
+    assert.equal(result.maven_url, expected)
+    assert.equal(project.maven_url, manual)
+    const output = renderList(
+      {
+        projects: [],
+        categories: [],
+        labels: [],
+        configuration: defaultConfig
+      },
+      [result],
+      { now }
+    )
+    assert.ok(output.includes(`[Maven](${expected})`), output)
+  }
+  for (const id of ['a', 'a:b:c', ':b', 'a:', 'a:b/c', 'a:b?c']) {
+    await assert.rejects(
+      enrichPackages({ name: 'Invalid', maven_id: id }, now),
+      /Invalid/
+    )
+  }
 })
 
 test('optional 404 warns without erasing measured/manual data', async () => {

@@ -81,7 +81,10 @@ export class PyPIProvider implements MetadataProvider {
     const encoded = packageId(project.pypi_id)
     const p = copyProject(project)
     p.pypi_url ||= `https://pypi.org/project/${encoded}`
-    const { info, downloads } = await this.collect(encoded)
+    const statsEncoded = packageId(
+      project.pypi_id.toLowerCase().replace(/[-_.]+/g, '-')
+    )
+    const { info, downloads } = await this.collect(encoded, statsEncoded)
     if (info)
       mergeMetadata(p, {
         description: info.info.summary,
@@ -95,13 +98,13 @@ export class PyPIProvider implements MetadataProvider {
     return p
   }
 
-  private async collect(encoded: string) {
+  private async collect(encoded: string, statsEncoded: string) {
     const info = await this.http.getJson(
       `https://pypi.org/pypi/${encoded}/json`,
       pypiSchema
     )
     const downloads = await this.http.getJson(
-      `https://pypistats.org/api/packages/${encoded}/recent`,
+      `https://pypistats.org/api/packages/${statsEncoded}/recent`,
       downloadsSchema,
       { minimumIntervalMs: 1000 }
     )

@@ -64,7 +64,7 @@ export class MavenProvider implements MetadataProvider {
     const parts = project.maven_id.split(':')
     if (parts.length !== 2) throw new Error('Invalid Maven ID')
     const p = copyProject(project)
-    p.maven_url ||= `https://search.maven.org/artifact/${parts.map((value) => packageId(value)).join('/')}`
+    p.maven_url ||= `https://central.sonatype.com/artifact/${parts.map((value) => packageId(value)).join('/')}`
     return p
   }
 }
