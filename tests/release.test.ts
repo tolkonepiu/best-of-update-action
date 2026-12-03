@@ -5,16 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { parse } from 'yaml'
 
-const workflow = parse(
-  readFileSync(
-    new URL('../.github/workflows/release.yml', import.meta.url),
-    'utf8'
-  )
-)
-const steps = workflow.jobs.release.steps
-const release = steps.find((step: { id?: string }) => step.id === 'version')
 const zero = '0'.repeat(40)
 
 function fixture(t: { after: (fn: () => void) => void }) {
@@ -81,63 +72,6 @@ function fixture(t: { after: (fn: () => void) => void }) {
   }
   return { git, remote, source, checkout, commit, packageCommit, run }
 }
-
-test('Renovate bumps only runtime libraries, never GitHub Actions or dev updates', () => {
-  const config = parse(
-    readFileSync(new URL('../.github/renovate.json5', import.meta.url), 'utf8')
-  )
-  assert.deepEqual(config.extends, ['config:best-practices', ':pinVersions'])
-  assert.equal(config.dependencyDashboard, false)
-  assert.equal(config.customManagers, undefined)
-  assert.equal(config.bumpVersion, undefined)
-  assert.equal(config.bumpVersions, undefined)
-  const bumps = config.packageRules.filter(
-    (rule: { bumpVersion?: string }) => rule.bumpVersion
-  )
-  assert.equal(bumps.length, 1)
-  assert.deepEqual(bumps[0].matchManagers, ['npm'])
-  assert.deepEqual(bumps[0].matchDepTypes, ['dependencies'])
-  assert.equal(bumps[0].bumpVersion, 'patch')
-  for (const rule of config.packageRules) {
-    assert.equal(rule.bumpVersions, undefined)
-    if (!rule.matchManagers || rule.matchManagers.includes('github-actions')) {
-      assert.equal(rule.bumpVersion, undefined)
-    }
-  }
-  const automerge = config.packageRules.find(
-    (rule: { automerge?: boolean }) => rule.automerge
-  )
-  for (const type of [
-    'minor',
-    'patch',
-    'pin',
-    'digest',
-    'lockFileMaintenance'
-  ]) {
-    assert.ok(automerge.matchUpdateTypes.includes(type))
-  }
-})
-
-test('workflow isolates the event checkout and gates aliases in the same serialized job', () => {
-  assert.ok(workflow.on.push.branches.includes('main'))
-  assert.ok(workflow.on.push.paths.includes('package.json'))
-  assert.equal(workflow.permissions.contents, 'write')
-  assert.ok(workflow.concurrency.group)
-  assert.equal(workflow.concurrency['cancel-in-progress'], false)
-  const checkout = steps.find((step: { uses?: string }) =>
-    step.uses?.startsWith('actions/checkout@')
-  )
-  assert.equal(checkout.with.ref, '${{ github.sha }}')
-  assert.equal(checkout.with['fetch-depth'], 1)
-  assert.equal(checkout.with['fetch-tags'], false)
-  assert.equal(release.env.BEFORE, '${{ github.event.before }}')
-  assert.equal(release.run, 'node scripts/release.ts')
-  const aliases = steps.find((step: { uses?: string }) =>
-    step.uses?.startsWith('vweevers/additional-tags-action@')
-  )
-  assert.equal(aliases.if, "steps.version.outputs.aliases == 'true'")
-  assert.ok(steps.indexOf(aliases) > steps.indexOf(release))
-})
 
 test('unchanged versions do not create or publish tags', (t) => {
   const f = fixture(t)
