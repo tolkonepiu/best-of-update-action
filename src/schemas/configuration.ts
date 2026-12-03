@@ -11,6 +11,8 @@ export const configurationSchema = z.strictObject({
   require_license: z.boolean().default(true),
   require_repo: z.boolean().default(false),
   require_homepage: z.boolean().default(true),
+  use_homepage: z.boolean().default(false),
+  hide_archived: z.boolean().default(false),
   output_file: nonEmptyStringSchema.default('README.md'),
   projects_history_folder: nonEmptyStringSchema.nullable().default('history'),
   markdown_header_file: nonEmptyStringSchema.optional(),

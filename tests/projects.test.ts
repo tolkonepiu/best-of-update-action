@@ -447,6 +447,58 @@ test('archived repositories remain eligible under the existing filters', () => {
   assert.equal(project!.projectrank, 0)
 })
 
+test('hide_archived filters only true archive status, including resources and groups', () => {
+  const input: Project[] = [
+    { name: 'Archived', archived: true, show: true },
+    { name: 'Active', archived: false },
+    { name: 'Unknown' },
+    { name: 'Resource', resource: true, archived: true },
+    {
+      name: 'Group',
+      group: true,
+      group_id: 'g',
+      projects: [
+        { name: 'Archived child', archived: true, star_count: 7 },
+        { name: 'Active child', archived: false, star_count: 3 }
+      ]
+    },
+    {
+      name: 'Archived heading',
+      group: true,
+      group_id: 'a',
+      archived: true,
+      projects: [{ name: 'Hidden with heading' }]
+    }
+  ]
+  const defaults = prepareProjects(input, config, now)
+  assert.ok(defaults.every((project) => project.show))
+  const filtered = prepareProjects(
+    input,
+    { ...config, hide_archived: true },
+    now
+  )
+  for (const project of filtered)
+    assert.equal(project.show, project.archived !== true, project.name)
+  const group = filtered.find((project) => project.name === 'Group')!
+  assert.equal(group.star_count, 10)
+  assert.equal(
+    group.projectrank,
+    defaults.find((project) => project.name === 'Group')!.projectrank
+  )
+  const visible = visibleProjects(groupProjects(filtered))
+  assert.deepEqual(visible.map((project) => project.name).sort(), [
+    'Active',
+    'Group',
+    'Unknown'
+  ])
+  assert.deepEqual(
+    visible
+      .find((project) => project.group)!
+      .projects!.map((project) => project.name),
+    ['Active child']
+  )
+})
+
 test('ordinary hidden group headings still hide their members', () => {
   const result = prepareProjects(
     [
