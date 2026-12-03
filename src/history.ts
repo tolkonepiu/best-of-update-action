@@ -24,25 +24,16 @@ export function getChanges(
     previous.map((project) => [project.name, project.projectrank])
   )
   const changes: Changes = { added: [], up: [], down: [] }
-  const seen = new Set<string>()
-  function collect(projects: Project[]): void {
-    for (const project of projects) {
-      if (project.ignore || project.show === false || seen.has(project.name))
+  for (const heading of currentVisible) {
+    for (const project of [...(heading.projects ?? []), heading]) {
+      if (
+        project.resource ||
+        project.ignore ||
+        project.show === false ||
+        project.metadata?.github_unavailable
+      )
         continue
-      seen.add(project.name)
-      collect(project.projects ?? [])
-      if (project.resource) continue
-      const { projects: children, ...fields } = project
-      const copy = {
-        ...fields,
-        ...(children
-          ? {
-              projects: children
-                .filter((child) => !child.ignore && child.show !== false)
-                .map((child) => ({ ...child }))
-            }
-          : {})
-      }
+      const copy = { ...project }
       delete copy.trending
       delete copy.new_addition
       if (!old.has(project.name))
@@ -56,7 +47,6 @@ export function getChanges(
       }
     }
   }
-  collect(currentVisible)
   changes.up.sort((a, b) => b.trending! - a.trending!)
   changes.down.sort((a, b) => a.trending! - b.trending!)
   changes.up = changes.up.slice(0, config.max_trending_projects)

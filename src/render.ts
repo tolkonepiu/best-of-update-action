@@ -1,4 +1,5 @@
-import { isPermissiveLicense, renderLicense } from './licenses.ts'
+import { isPermissiveLicense, licensePresentation } from './licenses.ts'
+import { html, httpUrl as url, markdown as text } from './escape.ts'
 import { monthsSince } from './projects.ts'
 import { providerDefinitions } from './providers/index.ts'
 import type { Changes } from './history.ts'
@@ -8,23 +9,6 @@ import type {
   ProviderPresentation
 } from './providers/types.ts'
 
-function text(value: string): string {
-  return value
-    .replace(
-      /[&<>"']/g,
-      (char) =>
-        ({
-          '&': '&amp;',
-          '<': '&lt;',
-          '>': '&gt;',
-          '"': '&quot;',
-          "'": '&#39;'
-        })[char]!
-    )
-    .replace(/([\\`*_[\]{}()!|#])/g, '\\$1')
-    .replace(/[\r\n\t]+/g, ' ')
-}
-
 function metricText(value: string): string {
   return text(value.replace(/[\u0000-\u001f\u007f]/g, ' ')).replace(
     /\\([()])/g,
@@ -32,40 +16,9 @@ function metricText(value: string): string {
   )
 }
 
-function url(value: unknown): string | undefined {
-  if (typeof value !== 'string' || /[\u0000-\u0020]/.test(value))
-    return undefined
-  try {
-    const parsed = new URL(value)
-    if (
-      !['http:', 'https:'].includes(parsed.protocol) ||
-      parsed.username ||
-      parsed.password
-    )
-      return undefined
-    return parsed.href.replace(/[<>"'\\`]/g, (char) => encodeURIComponent(char))
-  } catch {
-    return undefined
-  }
-}
-
 function link(label: string, href: unknown): string {
   const valid = url(href)
   return valid ? `[${text(label)}](<${valid}>)` : text(label)
-}
-
-function html(value: string): string {
-  return value.replace(
-    /[&<>"']/g,
-    (char) =>
-      ({
-        '&': '&amp;',
-        '<': '&lt;',
-        '>': '&gt;',
-        '"': '&quot;',
-        "'": '&#39;'
-      })[char]!
-  )
 }
 
 function compact(value: number): string {
@@ -184,19 +137,13 @@ function row(
   let metadata = ''
   let licenseLength = 0
   if (!config.hide_project_license && !project.group && !project.resource) {
-    const rawLicense = renderLicense(project)
+    const { label, url: href, suffix } = licensePresentation(project)
     const warning =
       !config.hide_license_risk && !isPermissiveLicense(project.license)
-    licenseLength =
-      Array.from(rawLicense.replace(/\[([^\]]+)\]\(<[^>]+>\)/g, '$1')).length +
-      (warning ? 1 : 0)
-    const license = rawLicense.replace(
-      /\[([^\]]+)\]\(<([^>]+)>\)/g,
-      (_match, label: string, href: string) => {
-        const safe = url(href)
-        return safe ? `<a href="${html(safe)}">${label}</a>` : label
-      }
-    )
+    licenseLength = Array.from(label + suffix).length + (warning ? 1 : 0)
+    const license =
+      (href ? `<a href="${html(href)}">${html(label)}</a>` : html(label)) +
+      html(suffix)
     metadata += ` <code>${warning ? '❗' : ''}${license}</code>`
   }
   for (const id of project.labels ?? []) {
@@ -286,7 +233,7 @@ function anchor(value: string): string {
 
 export function renderList(
   document: ProjectDocument,
-  visible: Project[],
+  projects: Project[],
   options: {
     header?: string
     footer?: string
@@ -299,47 +246,14 @@ export function renderList(
   const presentations = [...(options.registry ?? providerDefinitions)]
     .map((definition) => definition.presentation)
     .sort((a, b) => a.displayOrder - b.displayOrder)
-  const ignored = new Set(
-    document.categories
-      .filter((category) => category.ignore)
-      .map((category) => category.category)
-  )
-  const all = visible.flatMap((project) => [
-    project,
-    ...(project.projects ?? []).map((child) => ({
-      ...child,
-      group_id: child.group_id ?? project.group_id
-    }))
-  ])
-  const eligible = all.filter(
-    (project) =>
-      !project.ignore &&
-      !project.metadata?.github_unavailable &&
-      !ignored.has(project.category ?? 'others')
-  )
-  const groups = new Set(
-    eligible
-      .filter((project) => project.group)
-      .map((project) => project.group_id?.toLowerCase())
-  )
-  const selected = eligible
-    .filter(
-      (project) =>
-        project.group ||
-        !project.group_id ||
-        !groups.has(project.group_id.toLowerCase())
-    )
-    .map((project) => ({
-      ...project,
-      projects: project.group
-        ? eligible.filter(
-            (child) =>
-              !child.group &&
-              !!child.group_id &&
-              child.group_id.toLowerCase() === project.group_id?.toLowerCase()
-          )
-        : undefined
-    }))
+  const selected = projects
+  const byCategory = new Map<string, Project[]>()
+  for (const project of selected) {
+    const id = project.category ?? 'others'
+    const entries = byCategory.get(id) ?? []
+    entries.push(project)
+    byCategory.set(id, entries)
+  }
   const categories = [...document.categories]
   for (const project of selected) {
     const id = project.category ?? 'others'
@@ -350,9 +264,7 @@ export function renderList(
     (category) =>
       !category.ignore &&
       (!(config.hide_empty_categories || category.category === 'others') ||
-        selected.some(
-          (project) => (project.category ?? 'others') === category.category
-        ))
+        byCategory.has(category.category))
   )
   const leaves = selected.flatMap((project) =>
     project.group && project.show !== false
@@ -385,7 +297,7 @@ export function renderList(
         : anchor(category.category)
   let result = options.header ? `${template(options.header)}\n` : ''
   if (config.generate_toc) {
-    result += `## Contents\n\n${displayed.map((category) => `- [${text(category.title)}](#${categoryAnchor(category)}) _${selected.filter((project) => (project.category ?? 'others') === category.category).length} projects_`).join('\n')}\n\n`
+    result += `## Contents\n\n${displayed.map((category) => `- [${text(category.title)}](#${categoryAnchor(category)}) _${byCategory.get(category.category)?.length ?? 0} projects_`).join('\n')}\n\n`
   }
   if (config.generate_legend) {
     result += `## Explanation\n- 🥇🥈🥉&nbsp; Combined project-quality score\n- ⭐️&nbsp; Star count from GitHub\n- 🐣&nbsp; New project _(less than ${config.project_new_months} months old)_\n- 💤&nbsp; Inactive project _(${config.project_inactive_months} months no activity)_\n- 💀&nbsp; Dead project _(${config.project_dead_months} months no activity)_\n- 🗄️&nbsp; Archived repository\n- 📈📉&nbsp; Project is trending up or down\n- ➕&nbsp; Project was recently added\n`
@@ -409,9 +321,7 @@ export function renderList(
         : `<h2 id='${categoryAnchor(category)}'>${text(category.title)}</h2>\n\n`
     result += `<a href="${config.generate_toc ? '#contents' : '#'}"><img align="right" width="15" height="15" src="https://raw.githubusercontent.com/primer/octicons/main/icons/arrow-up-16.svg" alt="Back to top"></a>\n\n`
     if (category.subtitle) result += `_${text(category.subtitle)}_\n\n`
-    const entries = selected.filter(
-      (item) => (item.category ?? 'others') === category.category
-    )
+    const entries = byCategory.get(category.category) ?? []
     for (const project of entries.filter((item) => item.show !== false))
       result += row(project, document, now, presentations)
     const hidden = entries.filter((item) => item.show === false)

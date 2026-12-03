@@ -6,7 +6,7 @@ import {
   maximum,
   mergeMetadata,
   monthly,
-  monthsSince
+  monthsForRate
 } from '../metadata.ts'
 import { packageId } from './ids.ts'
 import type { ProviderDefinition } from './types.ts'
@@ -111,7 +111,7 @@ function merge(p: Project, data: z.infer<typeof condaSchema>, now: Date): void {
       (sum, file) => sum + file.ndownloads,
       0
     )
-    const months = monthsSince(data.created_at, now)
+    const months = monthsForRate(data.created_at, now)
     if (months)
       monthly(p, 'conda', Math.floor(p.conda_total_downloads / months))
   }

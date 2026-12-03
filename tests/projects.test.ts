@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { defaultConfig } from '../src/config.ts'
+import { defaultConfig, parseDocument } from '../src/config.ts'
 import {
   calculateProjectRank,
-  prepareProjects,
+  groupProjects,
+  prepareProjects as prepareFlatProjects,
   roundHalfEven,
   visibleProjects
 } from '../src/projects.ts'
@@ -19,6 +20,23 @@ const config: Config = {
   require_license: false,
   allowed_licenses: [],
   project_dead_months: 0
+}
+
+function prepareProjects(
+  projects: Project[],
+  config: Config,
+  now?: Date
+): Project[] {
+  const document = parseDocument(
+    JSON.stringify({
+      projects,
+      categories: [
+        { category: 'skip', title: 'Skip', ignore: true },
+        { category: 'one', title: 'One' }
+      ]
+    })
+  )
+  return prepareFlatProjects(document.projects, config, now)
 }
 
 test('exact legacy score contributions and Python ties-to-even', () => {
@@ -96,8 +114,7 @@ test('filters apply to zero values, resources, explicit show, and required field
       { min_description_length: 10 }
     ],
     [{ name: 'dead', updated_at: '2025-01-01' }, { project_dead_months: 12 }],
-    [{ name: 'hidden', show: false }, {}],
-    [{ name: 'ignored', ignore: true }, {}]
+    [{ name: 'hidden', show: false }, {}]
   ]
   for (const [project, overrides] of cases)
     assert.equal(
@@ -105,6 +122,11 @@ test('filters apply to zero values, resources, explicit show, and required field
       false,
       project.name
     )
+  assert.equal(
+    prepareFlatProjects([{ name: 'ignored', ignore: true }], config, now)[0]!
+      .show,
+    false
+  )
   assert.equal(
     prepareProjects(
       [{ name: 'unknown stars' }],
@@ -234,9 +256,7 @@ test('group sums once, oldest/newest dates, case-insensitive refs and eligible c
   assert.equal(group.updated_at, '2026-12-01')
   assert.equal(result.length, 5)
   assert.equal(input[0]!.monthly_downloads, undefined)
-  const visible = visibleProjects(result, [
-    { category: 'skip', title: 'Skip', ignore: true }
-  ])
+  const visible = visibleProjects(groupProjects(result))
   assert.deepEqual(
     visible.map((project) => project.name),
     ['Group']
@@ -322,7 +342,7 @@ test('confirmed missing repositories stay auditable without rank, visibility, or
     [1, 2, 3, 3, 3]
   )
   assert.ok(
-    !visibleProjects(result, []).some(
+    !visibleProjects(groupProjects(result)).some(
       (project) => project.name === missing.name
     )
   )
@@ -388,7 +408,7 @@ for (const status of ['not_found', 'blocked'] as const) {
       result.find((project) => project.name === 'Healthy member')!.show,
       true
     )
-    const visible = visibleProjects(result, [])
+    const visible = visibleProjects(groupProjects(result))
     assert.deepEqual(
       visible.map((project) => project.name),
       ['Collection']
@@ -441,7 +461,7 @@ test('ordinary hidden group headings still hide their members', () => {
     config,
     now
   )
-  assert.deepEqual(visibleProjects(result, []), [])
+  assert.deepEqual(visibleProjects(groupProjects(result)), [])
 })
 
 for (const status of ['not_found', 'blocked'] as const) {
@@ -465,7 +485,7 @@ for (const status of ['not_found', 'blocked'] as const) {
     assert.equal(group.projectrank, undefined)
     assert.equal(group.show, false)
     assert.deepEqual(
-      visibleProjects(result, []).map((project) => project.name),
+      visibleProjects(groupProjects(result)).map((project) => project.name),
       ['Healthy member']
     )
   })

@@ -29,10 +29,7 @@ export function responseDiagnostics(response: Response): string {
 export function jsonKind(value: unknown): string {
   if (value === null) return 'null'
   if (Array.isArray(value)) return 'array'
-  const kind = typeof value
-  return ['object', 'string', 'number', 'boolean', 'undefined'].includes(kind)
-    ? kind
-    : 'unknown'
+  return typeof value
 }
 
 function valueAt(raw: unknown, path: readonly PropertyKey[]): unknown {
@@ -40,9 +37,8 @@ function valueAt(raw: unknown, path: readonly PropertyKey[]): unknown {
   let value = raw
   for (const key of path) {
     if (value === null || typeof value !== 'object') return undefined
-    const descriptor = Object.getOwnPropertyDescriptor(value, key)
-    if (!descriptor || !('value' in descriptor)) return undefined
-    value = descriptor.value
+    if (!Object.hasOwn(value, key)) return undefined
+    value = (value as Record<PropertyKey, unknown>)[key]
   }
   return value
 }
@@ -68,28 +64,7 @@ export function schemaDiagnostics(
           .join('.') || '<root>'
       : `issue${index + 1}`
     const expected =
-      issue.code === 'invalid_type' &&
-      [
-        'object',
-        'array',
-        'string',
-        'number',
-        'boolean',
-        'undefined',
-        'null',
-        'int',
-        'bigint',
-        'date',
-        'symbol',
-        'function',
-        'nan',
-        'never',
-        'void',
-        'unknown',
-        'any'
-      ].includes(issue.expected)
-        ? ` expected=${issue.expected}`
-        : ''
+      issue.code === 'invalid_type' ? ` expected=${issue.expected}` : ''
     const actual =
       issue.path.length > 8 ? 'unknown' : jsonKind(valueAt(raw, issue.path))
     return `${path}:${issue.code}${expected} actual=${actual}`

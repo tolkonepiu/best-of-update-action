@@ -1,13 +1,11 @@
 {
   "$schema": "https://json.schemastore.org/tsconfig",
   "compilerOptions": {
-    "allowSyntheticDefaultImports": true,
-    "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
     "isolatedModules": true,
     "lib": ["ES2023"],
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
     "noUnusedLocals": true,
     "resolveJsonModule": true,
     "noEmit": true,
@@ -18,6 +16,5 @@
     "target": "ES2023",
     "skipLibCheck": true
   },
-  "include": ["src", "tests", "scripts"],
-  "exclude": ["dist", "node_modules"]
+  "include": ["src", "tests", "scripts"]
 }

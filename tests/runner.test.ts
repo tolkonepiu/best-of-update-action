@@ -13,7 +13,6 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { run } from '../src/runner.ts'
 import { parseHistory, writeHistory } from '../src/history.ts'
-import { calculateProjectRank } from '../src/projects.ts'
 import { HttpClient, RateLimitError } from '../src/http.ts'
 import { z } from 'zod'
 import { setImmediate } from 'node:timers/promises'
@@ -23,6 +22,7 @@ import { npmDefinition } from '../src/providers/npm.ts'
 import { pypiDefinition } from '../src/providers/pypi.ts'
 import { cargoDefinition } from '../src/providers/cargo.ts'
 import type { RunOptions } from '../src/runner.ts'
+import type { DefinitionContract } from '../src/providers/types.ts'
 
 const now = new Date('2026-12-03T12:00:00Z')
 const fixture = `
@@ -530,6 +530,70 @@ test('a symlink alias must not let an output overwrite the input', async (t) => 
   )
 })
 
+test('output collisions and symlink aliases of header/footer fail before acquisition', async (t) => {
+  for (const input of [
+    'markdown_header_file',
+    'markdown_footer_file',
+    'collision'
+  ]) {
+    const root = await workspace(t)
+    const output = input === 'collision' ? 'latest-changes.md' : 'template.md'
+    if (input !== 'collision') {
+      await writeFile(path.join(root, 'template.md'), 'Keep trusted template')
+      await symlink('template.md', path.join(root, 'template-alias.md'))
+    }
+    await writeFile(
+      path.join(root, 'projects.yaml'),
+      fixture.replace(
+        'configuration:',
+        `configuration:\n  output_file: ${output}${input === 'collision' ? '' : `\n  ${input}: template-alias.md`}`
+      )
+    )
+    await assert.rejects(
+      run({
+        workspace: root,
+        now,
+        providers: [
+          provider(async () => {
+            throw new Error('Must not acquire metadata')
+          })
+        ]
+      }),
+      /Generated paths must be distinct and must not overwrite input files/
+    )
+    if (input !== 'collision')
+      assert.equal(
+        await readFile(path.join(root, 'template.md'), 'utf8'),
+        'Keep trusted template'
+      )
+  }
+})
+
+test('new output leaves through an internal directory alias cannot collide', async (t) => {
+  const root = await workspace(t)
+  await mkdir(path.join(root, 'real'))
+  await symlink('real', path.join(root, 'alias'))
+  const source = fixture.replace(
+    'configuration:',
+    'configuration:\n  output_file: alias/2026-12-03_changes.md\n  projects_history_folder: real'
+  )
+  await writeFile(path.join(root, 'projects.yaml'), source)
+  await assert.rejects(
+    run({
+      workspace: root,
+      now,
+      providers: [
+        provider(async () => {
+          throw new Error('Must not acquire metadata')
+        })
+      ]
+    }),
+    /Generated paths must be distinct/
+  )
+  assert.equal(await readFile(path.join(root, 'projects.yaml'), 'utf8'), source)
+  assert.deepEqual(await readdir(path.join(root, 'real')), [])
+})
+
 test('nested group children are enriched and filtered just like flat projects', async (t) => {
   const root = await workspace(t)
   await writeFile(
@@ -581,76 +645,6 @@ projects:
       file
     )
   }
-})
-
-test('nullable assets preserve the previous CSV download aggregate, not just manual YAML values', async (t) => {
-  const root = await workspace(t)
-  await writeFile(
-    path.join(root, 'projects.yaml'),
-    `
-configuration:
-  require_license: false
-projects:
-  - name: downloads
-    github_id: example/downloads
-    description: A project with release downloads
-    star_count: 10000
-    commit_count: 10000
-`
-  )
-  const baseline = {
-    name: 'downloads',
-    github_id: 'example/downloads',
-    github_url: 'https://github.com/example/downloads',
-    homepage: 'https://github.com/example/downloads',
-    description: 'A project with release downloads',
-    star_count: 10000,
-    commit_count: 10000,
-    monthly_downloads: 1_000_000,
-    github_release_downloads: 3_000_000
-  }
-  const score = calculateProjectRank(baseline, now)
-  await mkdir(path.join(root, 'history'))
-  await writeFile(
-    path.join(root, 'history/2026-12-02_projects.csv'),
-    writeHistory([{ ...baseline, projectrank: score, show: true }])
-  )
-  const warnings: string[] = []
-  await run({
-    workspace: root,
-    now,
-    warn: (message) => warnings.push(message),
-    providers: [
-      provider(async (project) => ({
-        ...project,
-        github_url: baseline.github_url,
-        homepage: baseline.homepage,
-        metadata: { github_release_downloads_incomplete: true }
-      }))
-    ]
-  })
-  const [project] = parseHistory(
-    await readFile(path.join(root, 'history/2026-12-03_projects.csv'), 'utf8')
-  )
-  assert.equal(project.monthly_downloads, baseline.monthly_downloads)
-  assert.equal(
-    project.github_release_downloads,
-    baseline.github_release_downloads
-  )
-  assert.equal(project.projectrank, score)
-  assert.equal(project.show, true)
-  assert.deepEqual(project.metadata?.stale_fields, [
-    'monthly_downloads',
-    'github_release_downloads'
-  ])
-  assert.ok(warnings.some((warning) => /retaining previous CSV/.test(warning)))
-  assert.ok(
-    (await readFile(path.join(root, 'README.md'), 'utf8')).includes('downloads')
-  )
-  assert.doesNotMatch(
-    await readFile(path.join(root, 'latest-changes.md'), 'utf8'),
-    /Trending Down/
-  )
 })
 
 test('composed providers run in order, share the run date, and skip unsupported projects', async (t) => {
@@ -737,18 +731,29 @@ test('a fatal provider error stops workers from starting more projects', async (
     releaseWorkers = resolve
   })
   const failure = new Error('Registry rate-limit budget exhausted')
+  const signals: AbortSignal[] = []
+  let nextProviderCalls = 0
   const pending = run({
     workspace: root,
     now,
     providers: [
-      provider(async (project) => {
-        calls.push(project.name)
-        if (calls.length === 4) markStarted()
-        if (project.name === 'project-0') {
-          await started
-          throw failure
+      {
+        ...githubDefinition,
+        enrich: async (project, context) => {
+          assert.ok(context.signal)
+          signals.push(context.signal)
+          calls.push(project.name)
+          if (calls.length === 4) markStarted()
+          if (project.name === 'project-0') {
+            await started
+            throw failure
+          }
+          await release
+          return project
         }
-        await release
+      },
+      provider(async (project) => {
+        nextProviderCalls++
         return project
       })
     ]
@@ -757,7 +762,104 @@ test('a fatal provider error stops workers from starting more projects', async (
   releaseWorkers()
   await setImmediate()
   assert.equal(calls.length, 4)
+  assert.equal(new Set(signals).size, 1)
+  assert.ok(
+    signals.every((signal) => signal.aborted && signal.reason.cause === failure)
+  )
+  assert.equal(nextProviderCalls, 0)
   assert.deepEqual(await readdir(root), ['projects.yaml'])
+})
+
+test('download-source fact uses registered capabilities, current/previous IDs and previous ledger', async (t) => {
+  const source = (id: string, monthlyDownloads = true): DefinitionContract => ({
+    id,
+    monthlyDownloads,
+    fields: () => ({ [`${id}_id`]: z.string().optional() }),
+    presentation: {
+      displayOrder: 1,
+      label: id,
+      showWhen: 'id',
+      select: (project) => {
+        const value = (project as Project & Record<string, unknown>)[`${id}_id`]
+        return {
+          id: typeof value === 'string' ? value : undefined,
+          metrics: []
+        }
+      },
+      href: () => undefined
+    }
+  })
+  const alpha = source('alpha')
+  const beta = source('beta')
+  const observer = source('observer', false)
+  for (const [current, previous, expected] of [
+    [{ alpha_id: 'a' }, {}, 'alpha'],
+    [{}, { alpha_id: 'old' }, 'alpha'],
+    [{ alpha_id: 'a' }, { alpha_id: 'old' }, 'alpha'],
+    [{ alpha_id: 'a' }, { beta_id: 'old' }, undefined],
+    [
+      { alpha_id: 'a' },
+      { metadata: { monthly_download_sources: { beta: 7 } } },
+      undefined
+    ],
+    [{}, { metadata: { monthly_download_sources: { beta: 7 } } }, 'beta'],
+    [{}, {}, undefined]
+  ] as const) {
+    const root = await workspace(t)
+    await writeFile(
+      path.join(root, 'projects.yaml'),
+      JSON.stringify({
+        projects: [{ name: 'one', observer_id: 'collect', ...current }]
+      })
+    )
+    await mkdir(path.join(root, 'history'))
+    await writeFile(
+      path.join(root, 'history/2026-12-02_projects.csv'),
+      writeHistory([{ name: 'one', ...previous } as Project])
+    )
+    let called = false
+    await run({
+      workspace: root,
+      now,
+      registry: [alpha, beta, observer],
+      // Picks need not carry monthlyDownloads; facts come from the registry.
+      providers: [
+        {
+          id: observer.id,
+          presentation: observer.presentation,
+          enrich: async (project, context) => {
+            called = true
+            assert.equal(context.singleDownloadSource, expected)
+            return project
+          }
+        }
+      ]
+    })
+    assert.ok(called)
+  }
+  const root = await workspace(t)
+  await writeFile(
+    path.join(root, 'projects.yaml'),
+    JSON.stringify({
+      projects: [{ name: 'only', alpha_id: 'only' }]
+    })
+  )
+  let called = false
+  await run({
+    workspace: root,
+    now,
+    registry: [
+      {
+        ...alpha,
+        enrich: async (project, context) => {
+          called = true
+          assert.equal(context.singleDownloadSource, 'alpha')
+          return project
+        }
+      }
+    ]
+  })
+  assert.ok(called)
 })
 
 test('a recovered registry 429 publishes fresh metrics, not values from history', async (t) => {

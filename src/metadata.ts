@@ -1,4 +1,5 @@
 import type { Project } from './model.ts'
+import { validUrl } from './escape.ts'
 
 export function copyProject<P extends Project>(project: P): P {
   return { ...project, metadata: { ...project.metadata } }
@@ -52,7 +53,7 @@ export function monthly<S extends string>(
   metadata.monthly_download_sources = contributions
 }
 
-export function monthsSince(
+export function monthsForRate(
   value: string | null | undefined,
   now: Date
 ): number | undefined {
@@ -91,19 +92,4 @@ export function mergeMetadata(project: Project, info: PackageMetadata): void {
     !/^(NOASSERTION|UNKNOWN)$/i.test(info.license)
   )
     project.license = info.license
-}
-
-export function validUrl(value: unknown): value is string {
-  if (typeof value !== 'string') return false
-  try {
-    const url = new URL(value)
-    return (
-      ['https:', 'http:'].includes(url.protocol) &&
-      !!url.hostname &&
-      !url.username &&
-      !url.password
-    )
-  } catch {
-    return false
-  }
 }

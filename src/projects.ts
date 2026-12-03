@@ -4,7 +4,7 @@ import {
   licenseAllowed,
   normalizeLicense
 } from './licenses.ts'
-import type { Category, Config, Project } from './model.ts'
+import type { Config, Project } from './model.ts'
 
 export function monthsSince(value: string, now: Date): number {
   const date = new Date(value)
@@ -134,39 +134,18 @@ export function prepareProjects(
   config: Config,
   now = new Date()
 ): Project[] {
-  const flat: Project[] = []
-  function collect(items: Project[], parent?: string): void {
-    for (const item of items) {
-      const { projects: children, ...fields } = item
-      const project = { ...fields }
-      if (parent && !project.group_id) project.group_id = parent
-      if (project.group_id) project.group_id = project.group_id.toLowerCase()
-      project.category ??= 'others'
-      project.updated_at ??= project.created_at
-      flat.push(project)
-      collect(children ?? [], project.group ? project.group_id : parent)
-    }
-  }
-  collect(projects)
-  const names = new Set<string>()
-  const groups = new Map<string, Project>()
-  for (const project of flat) {
-    const name = project.name
-    if (names.has(name))
-      throw new Error(`Duplicate project name: ${project.name}`)
-    names.add(name)
-    if (project.group) {
-      if (!project.group_id)
-        throw new Error(`Group ${project.name} requires group_id`)
-      if (groups.has(project.group_id))
-        throw new Error(`Duplicate group ID: ${project.group_id}`)
-      groups.set(project.group_id, project)
-    }
-  }
+  const flat = projects.map((project) => ({
+    ...project,
+    updated_at: project.updated_at ?? project.created_at
+  }))
+  const groups = new Map(
+    flat
+      .filter((project) => project.group)
+      .map((project) => [project.group_id, project])
+  )
   for (const child of flat) {
     if (child.group || !child.group_id) continue
-    const group = groups.get(child.group_id)
-    if (!group) throw new Error(`Missing group: ${child.group_id}`)
+    const group = groups.get(child.group_id)!
     if (
       child.metadata?.github_unavailable ||
       group.metadata?.github_unavailable
@@ -234,47 +213,41 @@ export function prepareProjects(
   )
 }
 
-export function visibleProjects(
-  projects: Project[],
-  categories: Category[]
-): Project[] {
-  const ignored = new Set(
-    categories
-      .filter((category) => category.ignore)
-      .map((category) => category.category)
+export function groupProjects(projects: Project[]): Project[] {
+  const eligible = projects.filter(
+    (project) => !project.ignore && !project.metadata?.github_unavailable
   )
-  const allowed = (project: Project): boolean =>
-    !project.ignore &&
-    project.show !== false &&
-    !ignored.has(project.category ?? 'others')
-  const groups = new Set(
-    projects
-      .filter(
-        (project) => project.group && !project.metadata?.github_unavailable
-      )
-      .map((project) => project.group_id?.toLowerCase())
+  const groups = new Map(
+    eligible
+      .filter((project) => project.group)
+      .map((project) => [
+        project.group_id,
+        { ...project, projects: [] as Project[] }
+      ])
   )
+  const display: Project[] = []
+  for (const project of eligible) {
+    if (project.group) display.push(groups.get(project.group_id)!)
+    else {
+      const group = project.group_id ? groups.get(project.group_id) : undefined
+      if (group) group.projects.push({ ...project })
+      else display.push({ ...project })
+    }
+  }
+  return display
+}
+
+export function visibleProjects(projects: Project[]): Project[] {
   return projects
-    .filter(
-      (project) =>
-        allowed(project) &&
-        (project.group ||
-          !project.group_id ||
-          !groups.has(project.group_id.toLowerCase()))
-    )
-    .map((project) => {
-      if (!project.group) return { ...project }
-      return {
-        ...project,
-        projects: projects
-          .filter(
-            (child) =>
-              !child.group &&
-              child.group_id?.toLowerCase() ===
-                project.group_id?.toLowerCase() &&
-              allowed(child)
-          )
-          .map((child) => ({ ...child }))
-      }
-    })
+    .filter((project) => project.show !== false)
+    .map((project) => ({
+      ...project,
+      ...(project.projects
+        ? {
+            projects: project.projects
+              .filter((child) => child.show !== false)
+              .map((child) => ({ ...child }))
+          }
+        : {})
+    }))
 }

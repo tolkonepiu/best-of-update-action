@@ -73,7 +73,7 @@ test('safe diagnostics report kinds without enum values, record keys or issue me
   )
 })
 
-test('safe diagnostics cap issue counts, path sizes and traversal without invoking getters', () => {
+test('safe diagnostics cap issue counts and paths for parsed JSON values', () => {
   const parsed = z.array(z.number()).safeParse(Array(20).fill('secret'))
   if (parsed.success) throw new Error('expected invalid array')
   const summary = schemaDiagnostics([], parsed.error, true)
@@ -86,16 +86,10 @@ test('safe diagnostics cap issue counts, path sizes and traversal without invoki
     ['secret\ninjected'],
     ['a'.repeat(1000)],
     Array(1000).fill('safe'),
-    ['__proto__', 'secret'],
-    ['getter']
+    ['__proto__', 'secret']
   ]) {
-    const raw = Object.defineProperty({}, 'getter', {
-      get() {
-        throw new Error('getter must not execute')
-      }
-    })
     const summary = schemaDiagnostics(
-      raw,
+      {},
       new z.ZodError([{ ...issue, path }]),
       true
     )

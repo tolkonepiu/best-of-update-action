@@ -12,8 +12,14 @@ export interface ProviderContext {
   warn?: (message: string) => void
   signal?: AbortSignal
   previous?: Project
+  singleDownloadSource?: string
   github: {
-    enrich(project: Project, now: Date, previous?: Project): Promise<Project>
+    enrich(
+      project: Project,
+      now: Date,
+      previous?: Project,
+      allowLegacyAggregate?: boolean
+    ): Promise<Project>
   }
 }
 

@@ -6,7 +6,8 @@ and CSV history.
 The composite action sets up Node 24, installs locked production dependencies
 in `github.action_path`, and runs the TypeScript sources directly. Generation
 targets the checked-out workspace; no committed `dist/` folder is required.
-Dependency installation requires access to npm.
+Dependency installation requires access to npm. Node 24 remains on `PATH` for
+subsequent steps in the job.
 
 Based on the [best-of-generator](https://github.com/best-of-lists/best-of-generator)
 and [best-of-update-action](https://github.com/best-of-lists/best-of-update-action)
@@ -52,11 +53,11 @@ configuration with repository secrets through `pull_request_target`.
 | `github_key` | `${{ github.token }}` | Token for GitHub metadata |
 | `projects_file` | `projects.yaml` | YAML path relative to the checkout root |
 
-Use a token for full GraphQL statistics and an authenticated API rate limit.
-Without a token, the action uses a limited REST fallback. Unavailable metrics
-remain unknown; authentication and rate-limit errors are not treated as success.
+Projects with a `github_id` require a token for GitHub metadata collection.
+Unavailable metrics remain unknown; authentication and rate-limit errors are
+not treated as success.
 Authenticated follow-up requests use GitHub's canonical repository name after
-renames. Without a token, use canonical repository IDs; redirects remain blocked.
+renames; HTTP redirects remain blocked.
 
 ### Outputs and generated files
 
@@ -156,6 +157,15 @@ that root, and generated files must not overwrite input files or one another.
 GitHub is the only supported source-control service. Package integrations cover
 npm, PyPI, Cargo, Conda, Docker Hub, and Greasy Fork. Maven and Go provide links
 and installation hints without remote download statistics.
+
+Provider-specific `*_dependent_project_count` fields and release timestamps for
+PyPI, Cargo, Maven, and Go are manual-only metrics. Maven and Go URLs are optional
+manual overrides; default links are generated when rendering.
+
+Legacy `docs_url`, `license_info`, `helm_*`, `brew_*`, `apt_*`, `yum_*`, `snap_*`,
+`dnf_*`, `yay_*`, `github_latest_release_published_at`, and
+`greasy_fork_latest_release_published_at` fields are accepted for compatibility
+and CSV storage, but are not collected or rendered.
 
 License badges link to the project's collected or explicitly supplied license
 file URL; without one, the label is plain text. Labels use `Unlicensed`,

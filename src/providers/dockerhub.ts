@@ -5,7 +5,7 @@ import {
   copyProject,
   mergeMetadata,
   monthly,
-  monthsSince
+  monthsForRate
 } from '../metadata.ts'
 import { packageId } from './ids.ts'
 import type { ProviderDefinition } from './types.ts'
@@ -118,7 +118,7 @@ function merge(
   }
   if (data.pull_count !== undefined) {
     p.dockerhub_pulls = data.pull_count
-    const months = monthsSince(data.date_registered ?? p.created_at, now)
+    const months = monthsForRate(data.date_registered ?? p.created_at, now)
     if (months) monthly(p, 'dockerhub', Math.floor(data.pull_count / months))
   }
 }

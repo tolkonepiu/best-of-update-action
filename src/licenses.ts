@@ -1,7 +1,7 @@
 import parse from 'spdx-expression-parse'
 import ids from 'spdx-license-ids/index.json' with { type: 'json' }
 import deprecatedIds from 'spdx-license-ids/deprecated.json' with { type: 'json' }
-import { validUrl } from './metadata.ts'
+import { html, httpUrl, markdown } from './escape.ts'
 import type { LicenseInfo, Project } from './model.ts'
 
 export const defaultAllowedLicenses = [
@@ -20,10 +20,6 @@ export const defaultAllowedLicenses = [
   'CC-BY-SA-4.0',
   'PSF-2.0'
 ]
-
-function httpUrl(value?: string): string | undefined {
-  return validUrl(value) ? new URL(value).href : undefined
-}
 
 export function normalizeLicense(
   value?: string,
@@ -118,48 +114,34 @@ export function isPermissiveLicense(value?: string): boolean {
   )
 }
 
-function escapeText(value: string): string {
-  return value
-    .replace(
-      /[&<>"']/g,
-      (char) =>
-        ({
-          '&': '&amp;',
-          '<': '&lt;',
-          '>': '&gt;',
-          '"': '&quot;',
-          "'": '&#39;'
-        })[char]!
-    )
-    .replace(/([\\`*_[\]])/g, '\\$1')
-    .replace(/[\r\n]/g, ' ')
-}
-
-function link(text: string, url?: string): string {
-  return url
-    ? `[${escapeText(text)}](<${url.replace(/[<>\s]/g, (c) => encodeURIComponent(c))}>)`
-    : escapeText(text)
+export function licensePresentation(project: Project): {
+  label: string
+  url?: string
+  suffix: string
+} {
+  const info = normalizeLicense(project.license, project.license_url)
+  let label: string
+  switch (info.status) {
+    case 'spdx':
+      label = expressionText(parse(info.expression))
+      break
+    case 'custom':
+      label = 'Custom'
+      break
+    case 'unknown':
+      label = 'Unknown'
+      break
+    case 'none':
+      label = 'Unlicensed'
+      break
+  }
+  let suffix = ''
+  if (project.license_scope) suffix += ` — scope: ${project.license_scope}`
+  if (project.license_note) suffix += ` — ${project.license_note}`
+  return { label, url: info.url, suffix: suffix.replace(/[\r\n\t]+/g, ' ') }
 }
 
 export function renderLicense(project: Project): string {
-  const info = normalizeLicense(project.license, project.license_url)
-  let result: string
-  switch (info.status) {
-    case 'spdx':
-      result = link(expressionText(parse(info.expression)), info.url)
-      break
-    case 'custom':
-      result = link('Custom', info.url)
-      break
-    case 'unknown':
-      result = link('Unknown', info.url)
-      break
-    case 'none':
-      result = link('Unlicensed', info.url)
-      break
-  }
-  if (project.license_scope)
-    result += ` — scope: ${escapeText(project.license_scope)}`
-  if (project.license_note) result += ` — ${escapeText(project.license_note)}`
-  return result
+  const { label, url, suffix } = licensePresentation(project)
+  return (url ? `[${html(label)}](<${url}>)` : html(label)) + markdown(suffix)
 }

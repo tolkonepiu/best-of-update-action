@@ -28,6 +28,8 @@ export function createProviderContext(
   now: Date = new Date(),
   signal?: AbortSignal
 ): ProviderContext {
+  signal ??= deps.signal
+  deps = { ...deps, signal }
   return {
     now,
     http: new HttpClient(deps),

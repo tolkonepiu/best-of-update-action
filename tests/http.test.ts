@@ -11,9 +11,22 @@ class VirtualClock implements Clock {
   private sleepers: { at: number; resolve: () => void }[] = []
   now = () => this.time
   random = () => 0.5
-  sleep = (ms: number) =>
-    new Promise<void>((resolve) => {
-      this.sleepers.push({ at: this.time + ms, resolve })
+  sleep = (ms: number, signal?: AbortSignal) =>
+    new Promise<void>((resolve, reject) => {
+      signal?.throwIfAborted()
+      const sleeper = {
+        at: this.time + ms,
+        resolve: () => {
+          signal?.removeEventListener('abort', abort)
+          resolve()
+        }
+      }
+      const abort = () => {
+        this.sleepers = this.sleepers.filter((item) => item !== sleeper)
+        reject(signal?.reason)
+      }
+      signal?.addEventListener('abort', abort, { once: true })
+      this.sleepers.push(sleeper)
     })
   async advance(ms: number) {
     this.time += ms
@@ -46,6 +59,52 @@ test('HTTP JSON boundary parses once and prohibits redirects', async () => {
   })
   assert.equal(await http.getJson(url, parsedSchema), 0)
   assert.equal(parses, 1)
+})
+
+test('HTTP rejects credentials and non-HTTP protocols without exposing the URL', async () => {
+  const http = new HttpClient({
+    fetch: async () => {
+      throw new Error('must not fetch')
+    }
+  })
+  for (const address of [
+    'https://secret:secret@registry.npmjs.org/secret',
+    'file:///secret'
+  ]) {
+    await assert.rejects(http.getJson(address, schema), (error) => {
+      assert.match(String(error), /Invalid metadata URL/)
+      assert.doesNotMatch(String(error), /secret/)
+      return true
+    })
+  }
+})
+
+test('run cancellation aborts active transport and stops queued starts and backoff', async () => {
+  const controller = new AbortController()
+  const clock = new VirtualClock()
+  let calls = 0
+  const http = new HttpClient({
+    signal: controller.signal,
+    clock,
+    fetch: async () => {
+      calls++
+      return new Response(null, {
+        status: 429,
+        headers: { 'retry-after': '60' }
+      })
+    }
+  })
+  const first = assert.rejects(http.getJson(url, schema), /cancelled/)
+  const second = assert.rejects(
+    http.getJson(`${url}/queued`, schema),
+    /cancelled/
+  )
+  await flush()
+  controller.abort(new Error('cancelled'))
+  await Promise.all([first, second])
+  await clock.advance(60_000)
+  await assert.rejects(http.getJson(`${url}/later`, schema), /cancelled/)
+  assert.equal(calls, 1)
 })
 
 test('native deadline timer is destroyed when the request settles', async () => {
@@ -117,8 +176,28 @@ test('HTTP rejects malformed JSON without echoing response body', async () => {
       /operation=GET registry.npmjs.org, attempts=1, status=200, contentType=text\/plain/
     )
     assert.doesNotMatch(String(error), /private malformed body/)
+    assert.ok(error instanceof Error && error.cause instanceof SyntaxError)
     return true
   })
+})
+
+test('context cancellation reaches the shared HTTP client before any request starts', async () => {
+  const controller = new AbortController()
+  let calls = 0
+  const context = createProviderContext(
+    '',
+    {
+      fetch: async () => {
+        calls++
+        return Response.json({ downloads: 1 })
+      }
+    },
+    new Date(),
+    controller.signal
+  )
+  controller.abort(new Error('cancelled context'))
+  await assert.rejects(context.http.getJson(url, schema), /cancelled context/)
+  assert.equal(calls, 0)
 })
 
 test('HTTP retries transient 503 only within configured bound and Retry-After budget', async () => {
@@ -219,7 +298,7 @@ test('fatal HTTP schema diagnostics retain safe response context and actual kind
     })
     await assert.rejects(
       http.getJson(
-        'https://secret_user:secret_pass@registry.npmjs.org/secret_path?secret_query#secret_fragment',
+        'https://registry.npmjs.org/secret_path?secret_query#secret_fragment',
         schema
       ),
       (error) => {
@@ -271,7 +350,7 @@ test('fatal HTTP errors include attempts and safe metadata, never network causes
   })
   await assert.rejects(
     network.getJson(
-      'https://secret_user:secret_pass@registry.npmjs.org/secret_path?secret_query',
+      'https://registry.npmjs.org/secret_path?secret_query',
       schema
     ),
     (error) => {
@@ -280,6 +359,8 @@ test('fatal HTTP errors include attempts and safe metadata, never network causes
         /Metadata request failed.*operation=GET registry.npmjs.org, attempts=1; failure=network\/timeout/
       )
       assert.doesNotMatch(String(error), /secret_/)
+      assert.ok(error instanceof Error && error.cause instanceof Error)
+      assert.equal(error.cause.message, 'secret_cause https://secret_url')
       return true
     }
   )
@@ -560,7 +641,7 @@ test('beyond-budget cooldown fails queued requests promptly with safe actionable
     assert.equal(result.reason.status, 429)
     assert.equal(result.reason.retryAt, clock.now() + 60_000)
     assert.match(result.reason.message, /budget/)
-    assert.match(result.reason.message, /registry.npmjs.org\/example/)
+    assert.match(result.reason.message, /registry.npmjs.org/)
     assert.doesNotMatch(result.reason.message, /secret|token/)
   }
   assert.equal(calls, 1)

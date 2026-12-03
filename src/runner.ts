@@ -9,10 +9,11 @@ import {
   writeFile
 } from 'node:fs/promises'
 import path from 'node:path'
+import PQueue from 'p-queue'
 import { parseDocument } from './config.ts'
 import { getChanges, parseHistory, writeHistory } from './history.ts'
 import type { Project } from './model.ts'
-import { prepareProjects, visibleProjects } from './projects.ts'
+import { groupProjects, prepareProjects, visibleProjects } from './projects.ts'
 import {
   createProviderContext,
   providerDefinitions
@@ -47,7 +48,20 @@ function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === 'ENOENT'
 }
 
-// Check existing ancestors as well: lexical containment alone misses symlinks.
+// Missing leaves still have a physical identity through their nearest existing ancestor.
+async function canonicalPath(file: string): Promise<string> {
+  let ancestor = file
+  for (;;) {
+    try {
+      const actual = await realpath(ancestor)
+      return path.join(actual, path.relative(ancestor, file))
+    } catch (error) {
+      if (!missing(error)) throw error
+      ancestor = path.dirname(ancestor)
+    }
+  }
+}
+
 async function workspacePath(root: string, value: string): Promise<string> {
   if (!value || path.isAbsolute(value)) {
     throw new Error(`Expected a relative repository path: ${value}`)
@@ -56,19 +70,11 @@ async function workspacePath(root: string, value: string): Promise<string> {
   if (resolved === root || !resolved.startsWith(`${root}${path.sep}`)) {
     throw new Error(`Path leaves the repository: ${value}`)
   }
-  let ancestor = resolved
-  for (;;) {
-    try {
-      const actual = await realpath(ancestor)
-      if (actual !== root && !actual.startsWith(`${root}${path.sep}`)) {
-        throw new Error(`Symlink leaves the repository: ${value}`)
-      }
-      return resolved
-    } catch (error) {
-      if (!missing(error)) throw error
-      ancestor = path.dirname(ancestor)
-    }
+  const actual = await canonicalPath(resolved)
+  if (actual !== root && !actual.startsWith(`${root}${path.sep}`)) {
+    throw new Error(`Symlink leaves the repository: ${value}`)
   }
+  return resolved
 }
 
 async function latestHistory(
@@ -146,18 +152,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
   const destinations = [output, updates, historyFile, changesFile].filter(
     (file): file is string => Boolean(file)
   )
-  const actualDestinations = await Promise.all(
-    destinations.map(async (file) => {
-      try {
-        return await realpath(file)
-      } catch (error) {
-        if (missing(error)) return file
-        throw error
-      }
-    })
-  )
+  const actualDestinations = await Promise.all(destinations.map(canonicalPath))
   if (
-    new Set(destinations).size !== destinations.length ||
     new Set(actualDestinations).size !== actualDestinations.length ||
     actualDestinations.some((file) => inputs.has(file))
   ) {
@@ -174,80 +170,80 @@ export async function run(options: RunOptions): Promise<RunResult> {
     footerFile ? readFile(footerFile, 'utf8') : Promise.resolve('')
   ])
   const providers = options.providers ?? registry
+  const runAbortController = new AbortController()
   const context = createProviderContext(
     options.token ?? '',
     { warn: options.warn },
-    now
+    now,
+    runAbortController.signal
   )
   const projects = document.projects.filter((project) => !project.ignore)
-  const enriched = new Array<Project>(projects.length)
   const previousByName = new Map(
     previous.map((project) => [project.name, project])
   )
-  let next = 0
-  let failed = false
-  await Promise.all(
-    Array.from({ length: Math.min(4, projects.length) }, async () => {
-      for (;;) {
-        const index = next++
-        if (failed || index >= projects.length) return
-        let project = projects[index]
-        for (const provider of providers) {
-          if (failed) return
-          if (provider.enrich && provider.presentation.select(project).id) {
-            try {
-              project = await provider.enrich(project, {
-                ...context,
-                previous: previousByName.get(project.name)
-              })
-            } catch (error) {
-              failed = true
-              const reason =
-                error instanceof Error
-                  ? error.message
-                  : 'Unknown metadata error'
-              throw new Error(
-                `Metadata collection failed for "${project.name}" via ${provider.id}: ${reason}`,
-                { cause: error }
+  const queue = new PQueue({ concurrency: 4 })
+  const enriched = await Promise.all(
+    projects.map((input) =>
+      queue.add(
+        async () => {
+          let project = input
+          const before = previousByName.get(project.name)
+          const sources = new Set(
+            registry
+              .filter(
+                (definition) =>
+                  definition.monthlyDownloads &&
+                  (definition.presentation.select(project).id ||
+                    (before && definition.presentation.select(before).id))
               )
+              .map((definition) => definition.id)
+          )
+          for (const source of Object.keys(
+            before?.metadata?.monthly_download_sources ?? {}
+          )) {
+            sources.add(source)
+          }
+          const projectContext = {
+            ...context,
+            previous: before,
+            singleDownloadSource:
+              sources.size === 1 ? sources.values().next().value : undefined
+          }
+          for (const provider of providers) {
+            context.signal?.throwIfAborted()
+            if (provider.enrich && provider.presentation.select(project).id) {
+              try {
+                project = await provider.enrich(project, projectContext)
+              } catch (error) {
+                const reason =
+                  error instanceof Error
+                    ? error.message
+                    : 'Unknown metadata error'
+                const failure = new Error(
+                  `Metadata collection failed for "${project.name}" via ${provider.id}: ${reason}`,
+                  { cause: error }
+                )
+                // Abort before this task releases its slot, so queued projects cannot start.
+                runAbortController.abort(failure)
+                throw failure
+              }
             }
           }
-        }
-        const before = previousByName.get(project.name)
-        if (
-          project.metadata?.github_unavailable !== 'not_found' &&
-          project.metadata?.github_unavailable !== 'blocked' &&
-          project.metadata?.github_release_downloads_incomplete &&
-          projects[index].monthly_downloads === undefined &&
-          before?.monthly_downloads !== undefined
-        ) {
-          // Partial asset data is not evidence that previously measured downloads fell.
-          project.monthly_downloads = before.monthly_downloads
-          if (before.github_release_downloads !== undefined) {
-            project.github_release_downloads = before.github_release_downloads
-          }
-          project.metadata = {
-            ...project.metadata,
-            stale_fields: ['monthly_downloads', 'github_release_downloads'],
-            stale_reason:
-              'Incomplete GitHub release assets; retained previous CSV aggregate'
-          }
-          options.warn?.(
-            `Incomplete GitHub assets for ${project.name}; retaining previous CSV download aggregate`
-          )
-        }
-        enriched[index] = project
-      }
-    })
+          return project
+        },
+        { signal: runAbortController.signal }
+      )
+    )
   )
 
   // All acquisition and rendering must succeed before touching published files.
   const prepared = prepareProjects(enriched, config, now)
-  const visible = visibleProjects(prepared, document.categories)
+  const display = groupProjects(prepared)
+  const visible = visibleProjects(display)
   const changes = getChanges(visible, previous, config)
   const changesMarkdown = renderChanges(changes, document, now, registry)
   const files = new Map<string, string>([
-    [output, renderList(document, prepared, { header, footer, now, registry })],
+    [output, renderList(document, display, { header, footer, now, registry })],
     [updates, changesMarkdown]
   ])
   if (historyFile && changesFile) {

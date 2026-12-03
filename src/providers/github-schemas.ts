@@ -101,31 +101,19 @@ export function hasResourceFault(raw: unknown): boolean {
     })
   )
 }
-export const restRepositorySchema = z.object({
-  name: z.string().nullish(),
-  full_name: z.string().nullish(),
-  description: z.string().nullish(),
-  homepage: z.string().nullish(),
-  created_at: timestamp,
-  pushed_at: timestamp.nullish(),
-  archived: z.boolean().optional(),
-  license: z.object({ spdx_id: z.string().nullish() }).nullish(),
-  stargazers_count: integer,
-  forks_count: integer,
-  subscribers_count: integer
-})
 export const restReleasesSchema = z.array(
   z
     .object({
+      id: integer.positive(),
       published_at: timestamp.nullish(),
       tag_name: z.string().nullish(),
       draft: z.boolean().optional(),
-      prerelease: z.boolean().optional(),
-      assets: z
-        .array(z.object({ download_count: integer.nullish() }).nullable())
-        .nullish()
+      prerelease: z.boolean().optional()
     })
     .nullable()
+)
+export const restAssetsSchema = z.array(
+  z.object({ download_count: integer.nullish() }).nullable()
 )
 export const commitsSchema = z.array(
   z.object({
@@ -137,18 +125,14 @@ export const commitsSchema = z.array(
 export const contributorsSchema = z.array(z.object({}))
 export const licenseSchema = z.object({ html_url: z.string().nullish() })
 export const errorStatusSchema = z.object({ status: z.number().optional() })
-export const serverResponseErrorSchema = z
-  .object({
-    status: integer.min(500).max(599),
-    response: z.object({ status: integer.min(500).max(599) })
-  })
-  .refine((error) => error.status === error.response.status)
-export const restRepositoryNotFoundSchema = z.object({
-  status: z.literal(404),
+export const contributorsOverflowSchema = z.object({
+  status: z.literal(403),
   response: z.object({
-    status: z.literal(404),
+    status: z.literal(403),
     data: z.object({
-      message: z.literal('Not Found'),
+      message: z.literal(
+        'The history or contributor list is too large to list contributors for this repository via the API.'
+      ),
       errors: z.array(z.unknown()).max(0).optional()
     })
   })
@@ -196,7 +180,7 @@ export interface RepositoryDto {
   releases: {
     totalCount?: number
     nodes: (ReleaseDto | null)[] | null
-    hasNextPage: boolean
+    hasNextPage?: boolean
   }
 }
 
@@ -230,7 +214,7 @@ export function normalizeGraphql(
     releases: {
       totalCount: r.releases.totalCount,
       nodes: r.releases.nodes,
-      hasNextPage: r.releases.pageInfo?.hasNextPage ?? false
+      hasNextPage: r.releases.pageInfo?.hasNextPage
     }
   }
 }

@@ -1,10 +1,9 @@
-import { setTimeout as delay } from 'node:timers/promises'
+import PQueue from 'p-queue'
 import type { z } from 'zod'
 import { responseDiagnostics, schemaDiagnostics } from './diagnostics.ts'
 import {
   type Clock,
   DEFAULT_RATE_LIMIT_BUDGET_MS,
-  OriginQueue,
   RateLimitError,
   retryWait,
   systemClock
@@ -23,6 +22,7 @@ export interface Dependencies {
   retries?: number
   rateLimitBudgetMs?: number
   clock?: Clock
+  signal?: AbortSignal
 }
 
 interface JsonResponse {
@@ -32,19 +32,39 @@ interface JsonResponse {
 
 export function boundedFetch(deps: Dependencies = {}): typeof fetch {
   return async (input, init) => {
-    const signal = AbortSignal.timeout(deps.timeoutMs ?? 15_000)
-    return (deps.fetch ?? fetch)(input, {
-      ...init,
-      redirect: 'error',
-      signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal
-    })
+    const controller = new AbortController()
+    const signals = [controller.signal, deps.signal, init?.signal].filter(
+      (signal): signal is AbortSignal => !!signal
+    )
+    const signal = AbortSignal.any(signals)
+    const timer = setTimeout(
+      () => controller.abort(new Error('Metadata request timeout')),
+      deps.timeoutMs ?? 15_000
+    )
+    try {
+      signal.throwIfAborted()
+      return await (deps.fetch ?? fetch)(input, {
+        ...init,
+        redirect: 'error',
+        signal
+      })
+    } finally {
+      clearTimeout(timer)
+    }
   }
+}
+
+interface Origin {
+  queue: PQueue
+  interval: number
+  lastStart: number
+  retryAt: number
 }
 
 export class HttpClient {
   readonly dependencies: Dependencies
   private readonly request: typeof fetch
-  private readonly origins = new Map<string, OriginQueue>()
+  private readonly origins = new Map<string, Origin>()
   private readonly responses = new Map<
     string,
     Promise<JsonResponse | undefined>
@@ -60,201 +80,158 @@ export class HttpClient {
     schema: z.ZodType<T>,
     options: { minimumIntervalMs?: number } = {}
   ): Promise<T | undefined> {
+    this.dependencies.signal?.throwIfAborted()
+    const endpoint = new URL(url)
+    if (
+      !['http:', 'https:'].includes(endpoint.protocol) ||
+      endpoint.username ||
+      endpoint.password
+    )
+      throw new Error(`Invalid metadata URL (${endpoint.hostname})`)
     const interval = options.minimumIntervalMs ?? 0
     if (!Number.isFinite(interval) || interval < 0)
       throw new Error('minimumIntervalMs must be finite and nonnegative')
-    const origin = new URL(url).origin
-    let state = this.origins.get(origin)
-    if (!state) {
-      state = new OriginQueue()
-      this.origins.set(origin, state)
+    let origin = this.origins.get(endpoint.origin)
+    if (!origin) {
+      origin = {
+        queue: new PQueue({ concurrency: 1 }),
+        interval: 0,
+        lastStart: -Infinity,
+        retryAt: 0
+      }
+      this.origins.set(endpoint.origin, origin)
     }
-    state.minRequestIntervalMs = Math.max(state.minRequestIntervalMs, interval)
-    if (state.lastStart !== undefined)
-      state.nextStart = state.lastStart + state.minRequestIntervalMs
-    let response = this.responses.get(url)
-    if (!response) {
-      response = this.load(url, state)
-      this.responses.set(url, response)
-      void response.catch(() => this.responses.delete(url))
+    // Pacing can strengthen after an in-flight/cached consumer; keep it on the shared origin.
+    origin.interval = Math.max(origin.interval, interval)
+    let pending = this.responses.get(url)
+    if (!pending) {
+      pending = this.load(url, origin)
+      this.responses.set(url, pending)
+      void pending.catch(() => this.responses.delete(url))
     }
-    const result = await response
-    if (result === undefined) return undefined
-    const parsed = schema.safeParse(result.raw)
+    const response = await pending
+    if (!response) return undefined
+    const parsed = schema.safeParse(response.raw)
     if (!parsed.success)
       throw new Error(
-        `Invalid registry metadata response (${new URL(url).hostname}); ${result.diagnostics}; ${schemaDiagnostics(result.raw, parsed.error)}`
+        `Invalid registry metadata response (${endpoint.hostname}); ${response.diagnostics}; ${schemaDiagnostics(response.raw, parsed.error)}`
       )
     return parsed.data
   }
 
   private async load(
     url: string,
-    state: OriginQueue
+    origin: Origin
   ): Promise<JsonResponse | undefined> {
     const clock = this.dependencies.clock ?? systemClock
     const deadline =
       clock.now() +
       (this.dependencies.rateLimitBudgetMs ?? DEFAULT_RATE_LIMIT_BUDGET_MS)
-    const endpoint = new URL(url)
-    endpoint.username = ''
-    endpoint.password = ''
-    endpoint.search = ''
-    endpoint.hash = ''
-    const safeUrl = endpoint.toString()
     const controller = new AbortController()
-    const alarmController = new AbortController()
-    const budgetError = () =>
+    const alarm = new AbortController()
+    const signal = this.dependencies.signal
+      ? AbortSignal.any([controller.signal, this.dependencies.signal])
+      : controller.signal
+    const host = new URL(url).hostname
+    const exhausted = () =>
       new RateLimitError(
-        safeUrl,
-        Math.max(deadline, state.cooldown, state.nextStart),
+        host,
+        Math.max(deadline, origin.retryAt),
         'rate-limit wait budget exhausted (including queued wait)'
       )
-    let finished = false
-    // The native deadline must not keep an otherwise completed action alive.
-    const alarm = this.dependencies.clock
-      ? clock.sleep(Math.max(0, deadline - clock.now()))
-      : delay(Math.max(0, deadline - clock.now()), undefined, {
-          ref: false,
-          signal: alarmController.signal
-        })
-    const expired = alarm.then(() => {
-      if (finished) return
-      const error = budgetError()
-      controller.abort(error)
-      throw error
-    })
+    void clock.sleep(Math.max(0, deadline - clock.now()), alarm.signal).then(
+      () => {
+        if (!alarm.signal.aborted) controller.abort(exhausted())
+      },
+      () => {}
+    )
     try {
-      const result = await Promise.race([
-        state.queue.add(
-          () =>
-            this.run(url, safeUrl, state, clock, deadline, controller.signal),
-          { signal: controller.signal }
-        ),
-        expired
-      ])
-      return result ?? undefined
+      return await origin.queue.add(
+        async () => {
+          for (let attempt = 0; ; attempt++) {
+            for (;;) {
+              signal.throwIfAborted()
+              const start = Math.max(
+                origin.retryAt,
+                origin.lastStart + origin.interval
+              )
+              if (start >= deadline || clock.now() >= deadline)
+                throw exhausted()
+              if (start <= clock.now()) break
+              await clock.sleep(start - clock.now(), signal)
+            }
+            origin.lastStart = clock.now()
+            let response: Response
+            try {
+              response = await this.request(url, {
+                headers: { 'User-Agent': 'best-of-update-action' },
+                signal
+              })
+              signal.throwIfAborted()
+            } catch (cause) {
+              if (signal.aborted) throw signal.reason
+              throw new Error(
+                `Metadata request failed (${host}); operation=GET ${host}, attempts=${attempt + 1}; failure=network/timeout`,
+                { cause }
+              )
+            }
+            const diagnostics = `operation=GET ${host}, attempts=${attempt + 1}, ${responseDiagnostics(response)}`
+            if (response.status === 404) {
+              this.dependencies.warn?.(`Metadata not found: ${host}`)
+              return undefined
+            }
+            if (response.ok) {
+              try {
+                return { raw: await response.json(), diagnostics }
+              } catch (cause) {
+                throw new Error(
+                  `Invalid metadata JSON (${host}); ${diagnostics}`,
+                  { cause }
+                )
+              }
+            }
+            const rate = response.status === 429
+            const wait =
+              retryWait(response, clock) ??
+              (rate
+                ? Math.min(
+                    30_000,
+                    1000 *
+                      2 ** Math.min(attempt, 5) *
+                      (1 + clock.random() * 0.25)
+                  )
+                : 250 * 2 ** attempt)
+            if (rate) {
+              origin.retryAt = Math.max(
+                origin.retryAt,
+                clock.now() + Math.max(1000, wait)
+              )
+              if (origin.retryAt >= deadline) throw exhausted()
+              if (attempt >= (this.dependencies.retries ?? Infinity))
+                throw new RateLimitError(
+                  host,
+                  origin.retryAt,
+                  'explicit retry limit exhausted'
+                )
+            } else if (
+              response.status >= 500 &&
+              attempt < (this.dependencies.retries ?? 2) &&
+              wait <= 30_000 &&
+              clock.now() + wait < deadline
+            ) {
+              origin.retryAt = Math.max(origin.retryAt, clock.now() + wait)
+            } else {
+              throw new Error(
+                `Metadata HTTP ${response.status} (${host}); ${diagnostics}`
+              )
+            }
+            // The queued task holds its origin during backoff, so later requests cannot bypass it.
+          }
+        },
+        { signal }
+      )
     } finally {
-      finished = true
-      alarmController.abort()
+      alarm.abort()
     }
-  }
-
-  private async run(
-    url: string,
-    safeUrl: string,
-    state: OriginQueue,
-    clock: Clock,
-    deadline: number,
-    signal: AbortSignal
-  ): Promise<JsonResponse | undefined> {
-    let rateRetries = 0
-    let serverRetries = 0
-    let retries = 0
-    let attempts = 0
-    const context = () =>
-      `operation=GET ${new URL(url).hostname}, attempts=${attempts}`
-    for (;;) {
-      const start = Math.max(state.cooldown, state.nextStart)
-      if (
-        state.fatalUntil > clock.now() ||
-        start >= deadline ||
-        clock.now() >= deadline
-      ) {
-        throw new RateLimitError(
-          safeUrl,
-          Math.max(start, clock.now()),
-          'rate-limit wait budget exhausted (including queued wait)'
-        )
-      }
-      while (clock.now() < start) await clock.sleep(start - clock.now())
-      signal.throwIfAborted()
-      // A deduplicated caller may strengthen the policy while this request waits.
-      if (clock.now() < Math.max(state.cooldown, state.nextStart)) continue
-      state.lastStart = clock.now()
-      state.nextStart = state.lastStart + state.minRequestIntervalMs
-      let response: Response
-      try {
-        attempts++
-        response = await this.request(url, {
-          headers: { 'User-Agent': 'best-of-update-action' },
-          signal
-        })
-      } catch {
-        throw new Error(
-          `Metadata request failed (${new URL(url).hostname}); ${context()}; failure=network/timeout`
-        )
-      }
-      if (response.status === 404) {
-        this.dependencies.warn?.(`Metadata not found: ${url}`)
-        return undefined
-      }
-      const diagnostics = `${context()}, ${responseDiagnostics(response)}`
-      if (response.ok) return this.parse(response, url, diagnostics)
-      if (response.status === 429) {
-        const wait = Math.max(
-          1000,
-          retryWait(response, clock) ??
-            Math.min(
-              30_000,
-              1000 * 2 ** Math.min(rateRetries, 5) * (1 + clock.random() * 0.25)
-            )
-        )
-        state.cooldown = Math.max(state.cooldown, clock.now() + wait)
-        if (state.cooldown >= deadline) {
-          state.fatalUntil = state.cooldown
-          throw new RateLimitError(
-            safeUrl,
-            state.cooldown,
-            'server retry time exceeds remaining rate-limit wait budget'
-          )
-        }
-        if (
-          this.dependencies.retries !== undefined &&
-          retries >= this.dependencies.retries
-        )
-          throw new RateLimitError(
-            safeUrl,
-            state.cooldown,
-            'explicit retry limit exhausted'
-          )
-        rateRetries++
-        retries++
-        continue
-      }
-      if (
-        response.status >= 500 &&
-        serverRetries < (this.dependencies.retries ?? 2) &&
-        retries < (this.dependencies.retries ?? Infinity)
-      ) {
-        const wait = retryWait(response, clock) ?? 250 * 2 ** serverRetries
-        // Do not retry early when the server asks for a wait beyond this bounded job.
-        if (wait <= 30_000 && clock.now() + wait < deadline) {
-          await clock.sleep(wait)
-          serverRetries++
-          retries++
-          continue
-        }
-      }
-      throw new Error(
-        `Metadata HTTP ${response.status} (${new URL(url).hostname}); ${diagnostics}`
-      )
-    }
-  }
-
-  private async parse(
-    response: Response,
-    url: string,
-    diagnostics: string
-  ): Promise<JsonResponse> {
-    let raw: unknown
-    try {
-      raw = await response.json()
-    } catch {
-      throw new Error(
-        `Invalid metadata JSON (${new URL(url).hostname}); ${diagnostics}`
-      )
-    }
-    return { raw, diagnostics }
   }
 }

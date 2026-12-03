@@ -1,16 +1,15 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import PQueue from 'p-queue'
 
 export interface Clock {
   now(): number
-  sleep(ms: number): Promise<void>
+  sleep(ms: number, signal?: AbortSignal): Promise<void>
   random(): number
 }
 
 export const DEFAULT_RATE_LIMIT_BUDGET_MS = 300_000
 export const systemClock: Clock = {
   now: Date.now,
-  sleep: (ms) => delay(ms),
+  sleep: (ms, signal) => delay(ms, undefined, { signal }),
   random: Math.random
 }
 
@@ -28,15 +27,6 @@ export class RateLimitError extends Error {
     this.retryAt = retryAt
     this.reason = reason
   }
-}
-
-export class OriginQueue {
-  readonly queue = new PQueue({ concurrency: 1 })
-  cooldown = 0
-  nextStart = 0
-  minRequestIntervalMs = 0
-  lastStart?: number
-  fatalUntil = 0
 }
 
 export function retryWait(

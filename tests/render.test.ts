@@ -1,13 +1,27 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { defaultConfig } from '../src/config.ts'
+import { defaultConfig, parseDocument } from '../src/config.ts'
 import { getChanges } from '../src/history.ts'
-import { prepareProjects, visibleProjects } from '../src/projects.ts'
-import { renderChanges, renderList } from '../src/render.ts'
+import {
+  groupProjects,
+  prepareProjects,
+  visibleProjects
+} from '../src/projects.ts'
+import {
+  renderChanges,
+  renderList as renderGroupedList
+} from '../src/render.ts'
 import { providerDefinitions } from '../src/providers/index.ts'
 import type { Project, ProjectDocument } from '../src/model.ts'
 
 const now = new Date('2026-12-03T00:00:00Z')
+function renderList(
+  doc: ProjectDocument,
+  projects: Project[],
+  options: Parameters<typeof renderGroupedList>[2] = {}
+): string {
+  return renderGroupedList(doc, groupProjects(projects), options)
+}
 function document(projects: Project[] = []): ProjectDocument {
   return {
     projects,
@@ -193,11 +207,14 @@ test('visible projects passed to list and changes exclude filtered children', ()
     { name: 'ExplicitHidden', show: false, category: 'tools', star_count: 50 }
   ])
   doc.configuration.min_stars = 10
+  const normalized = parseDocument(JSON.stringify(doc))
   const visible = visibleProjects(
-    prepareProjects(doc.projects, doc.configuration, now),
-    doc.categories
+    groupProjects(prepareProjects(normalized.projects, doc.configuration, now))
   )
-  const list = renderList(doc, visible, { header: '{project_count}', now })
+  const list = renderGroupedList(doc, visible, {
+    header: '{project_count}',
+    now
+  })
   const changes = renderChanges(
     getChanges(visible, [], doc.configuration),
     doc,
@@ -315,6 +332,12 @@ test('legacy hidden and grouped README fixture and visible-only changes', () => 
     projects: [project('group-child-visible'), child]
   })
   const onlyHidden = project('only-hidden', { category: 'empty', show: false })
+  const normalized = parseDocument(
+    JSON.stringify({
+      ...doc,
+      projects: [visible, hidden, group, onlyHidden]
+    })
+  )
   // From actual legacy output, with safe arrow and intentional license text.
   const expected = `## Contents
 
@@ -363,10 +386,7 @@ _Fixture category_
 - <b><a href="https://github.com/example/only-hidden">example/only-hidden</a></b> (🥈12 ·  ⭐ 1.2K) - Description for example/only-hidden. <code>❗Unlicensed</code>
 </details>
 `
-  assert.equal(
-    renderList(doc, [visible, hidden, group, onlyHidden], { now }),
-    expected
-  )
+  assert.equal(renderList(doc, normalized.projects, { now }), expected)
   const expectedChanges = `## 📈 Trending Up
 
 _Projects that have a higher project-quality score compared to the last update. There might be a variety of reasons, such as increased downloads or code activity._
@@ -470,6 +490,30 @@ test('license warnings touch labels and use only supplied project links', () => 
   )
   assert.ok(output.includes('<code>MIT</code>'))
   assert.ok(!output.includes('spdx.org/licenses/'))
+})
+
+test('license HTML uses plaintext expression and suffix, never Markdown parseback', () => {
+  const doc = document()
+  const output = renderList(
+    doc,
+    [
+      {
+        name: 'License text',
+        category: 'tools',
+        license: 'MIT OR Apache-2.0',
+        license_url: 'https://example.org/LICENSE?a=1&b=2',
+        license_scope: 'root [scope] *only* <img src=x>',
+        license_note: 'Check `bundles` & "terms"'
+      }
+    ],
+    { now }
+  )
+  assert.ok(
+    output.includes(
+      '<a href="https://example.org/LICENSE?a=1&amp;b=2">(MIT OR Apache-2.0)</a> — scope: root [scope] *only* &lt;img src=x&gt; — Check `bundles` &amp; &quot;terms&quot;'
+    )
+  )
+  assert.doesNotMatch(output, /\\\[|\\\*|&amp;lt;|<img src=x>/)
 })
 
 test('registry presentation preserves provider links, metrics and install commands', () => {

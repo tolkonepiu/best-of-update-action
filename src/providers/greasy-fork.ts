@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import type { HttpClient } from '../http.ts'
 import type { Project } from '../model.ts'
-import { copyProject, mergeMetadata, validUrl } from '../metadata.ts'
+import { copyProject, mergeMetadata } from '../metadata.ts'
+import { validUrl } from '../escape.ts'
 import { packageId } from './ids.ts'
 import type { ProviderDefinition } from './types.ts'
 import {
