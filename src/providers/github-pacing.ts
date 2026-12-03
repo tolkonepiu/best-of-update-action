@@ -35,11 +35,19 @@ async function buffer(
         chunks.push(value)
       }
     }
-    const result = new Response(reader ? new Blob(chunks) : null, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: response.headers
-    })
+    const headers = new Headers(response.headers)
+    headers.delete('content-encoding')
+    headers.delete('content-length')
+    const result = new Response(
+      reader && ![204, 205, 304].includes(response.status)
+        ? new Blob(chunks)
+        : null,
+      {
+        status: response.status,
+        statusText: response.statusText,
+        headers
+      }
+    )
     Object.defineProperty(result, 'url', { value: response.url })
     return result
   } finally {
@@ -74,12 +82,8 @@ export class GitHubPacing {
       }
       signal.throwIfAborted()
       const start = time.now()
-      try {
-        return await transport(input, { ...init, signal })
-      } finally {
-        const end = time.now()
-        this.nextEligibleAt = end + Math.max(250, end - start)
-      }
+      this.nextEligibleAt = start + 250
+      return transport(input, { ...init, signal })
     }
   }
 

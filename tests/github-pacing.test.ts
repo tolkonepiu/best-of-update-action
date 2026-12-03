@@ -32,31 +32,33 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-test('one queue serializes parallel repository attempts and waits only at next admission', async () => {
-  const clock = fakeClock()
-  const starts: number[] = []
-  let active = 0
-  const pacer = new GitHubPacing(
-    {
-      fetch: async () => {
-        assert.equal(active++, 0)
-        starts.push(clock.now())
-        clock.advance(starts.length === 2 ? 600 : 20)
-        active--
-        return Response.json({})
-      }
-    },
-    clock
-  )
-  await Promise.all(
-    Array.from({ length: 3 }, () =>
-      pacer.request(() => pacer.fetch('https://api.github.com/graphql'))
+for (const slow of [false, true]) {
+  test(`one queue serializes parallel ${slow ? 'slow' : 'fast'} attempts with fixed start spacing`, async () => {
+    const clock = fakeClock()
+    const starts: number[] = []
+    let active = 0
+    const pacer = new GitHubPacing(
+      {
+        fetch: async () => {
+          assert.equal(active++, 0)
+          starts.push(clock.now())
+          clock.advance(slow && starts.length === 2 ? 600 : 20)
+          active--
+          return Response.json({})
+        }
+      },
+      clock
     )
-  )
-  assert.deepEqual(starts, [0, 270, 1470])
-  assert.deepEqual(clock.sleeps, [250, 600])
-  assert.equal(clock.now(), 1490)
-})
+    await Promise.all(
+      Array.from({ length: 3 }, () =>
+        pacer.request(() => pacer.fetch('https://api.github.com/graphql'))
+      )
+    )
+    assert.deepEqual(starts, slow ? [0, 250, 850] : [0, 250, 500])
+    assert.deepEqual(clock.sleeps, slow ? [230] : [230, 230])
+    assert.equal(clock.now(), slow ? 870 : 520)
+  })
+}
 
 test('failures are paced and do not poison later queue tasks', async () => {
   const clock = fakeClock()
@@ -80,7 +82,7 @@ test('failures are paced and do not poison later queue tasks', async () => {
   const response = await pacer.request(() =>
     pacer.fetch('https://api.github.com')
   )
-  assert.deepEqual(starts, [0, 800])
+  assert.deepEqual(starts, [0, 400])
   assert.equal(response.status, 204)
   assert.equal(response.statusText, 'No Content')
   assert.equal(response.body, null)
@@ -124,12 +126,61 @@ test('full slow bodies stay serial and determine latency; response metadata surv
   body.resolve()
   const response = await first
   await second
-  assert.deepEqual(starts, [0, 1400])
+  assert.deepEqual(starts, [0, 700])
   assert.equal(await response.text(), 'hello')
   assert.equal(response.status, 201)
   assert.equal(response.statusText, 'Created')
   assert.equal(response.headers.get('x-test'), 'yes')
   assert.equal(response.url, 'https://api.github.com/final')
+})
+
+test('buffered decoded bodies drop wire encoding and length but preserve other headers', async () => {
+  const pacer = new GitHubPacing(
+    {
+      fetch: async () =>
+        new Response('decoded', {
+          headers: {
+            'content-encoding': 'gzip',
+            'content-length': '999',
+            'content-type': 'text/plain',
+            'x-github-request-id': 'test'
+          }
+        })
+    },
+    fakeClock()
+  )
+  const response = await pacer.request(() =>
+    pacer.fetch('https://api.github.com')
+  )
+  assert.equal(await response.text(), 'decoded')
+  assert.equal(response.headers.get('content-encoding'), null)
+  assert.equal(response.headers.get('content-length'), null)
+  assert.equal(response.headers.get('content-type'), 'text/plain')
+  assert.equal(response.headers.get('x-github-request-id'), 'test')
+})
+
+test('native and polyfilled null-body statuses stay bodyless after buffering', async () => {
+  for (const status of [204, 205, 304]) {
+    for (const stream of [false, true]) {
+      const source = new Response(null, { status, statusText: 'Bodyless' })
+      if (stream)
+        Object.defineProperty(source, 'body', {
+          value: new ReadableStream({
+            start(controller) {
+              controller.close()
+            }
+          })
+        })
+      const pacer = new GitHubPacing({ fetch: async () => source }, fakeClock())
+      const response = await pacer.request(() =>
+        pacer.fetch('https://api.github.com')
+      )
+      assert.equal(response.status, status)
+      assert.equal(response.statusText, 'Bodyless')
+      assert.equal(response.body, null)
+      assert.equal(await response.text(), '')
+    }
+  }
 })
 
 test('queued cancellation never fetches later and leaves queue usable', async () => {

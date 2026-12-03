@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import { GitHubProvider } from '../src/providers/github.ts'
 import { createProviderContext } from '../src/providers/index.ts'
 import { licensePresentation, normalizeLicense } from '../src/licenses.ts'
@@ -55,6 +56,7 @@ function fixture(
   options: {
     repo?: ReturnType<typeof repository>
     releases?: unknown
+    counts?: unknown
     calls?: string[]
     handle?: Handler
   } = {}
@@ -71,9 +73,31 @@ function fixture(
     if (url.pathname === '/graphql') {
       const body = JSON.parse(String(init?.body)) as {
         query: string
-        variables: { since?: string }
+        variables: { owner: string; repo: string; since?: string }
       }
-      assert.doesNotMatch(body.query, /history|releaseAssets/)
+      assert.doesNotMatch(body.query, /releaseAssets/)
+      if (body.query.includes('history')) {
+        assert.match(body.variables.since!, /^2026-09/)
+        assert.equal(
+          `${body.variables.owner}/${body.variables.repo}`,
+          repo.nameWithOwner ?? 'owner/repo'
+        )
+        return Response.json(
+          options.counts ?? {
+            data: {
+              repository: {
+                defaultBranchRef: {
+                  target: {
+                    committedDate,
+                    history: { totalCount: 80 },
+                    recent: { totalCount: 16 }
+                  }
+                }
+              }
+            }
+          }
+        )
+      }
       assert.equal(body.variables.since, undefined)
       return Response.json({
         data: {
@@ -89,21 +113,6 @@ function fixture(
       assert.equal(url.searchParams.get('per_page'), '1')
       assert.equal(url.searchParams.get('anon'), 'true')
       return Response.json([{}], { headers: link(url.pathname, 2, 'last') })
-    }
-    if (url.pathname.endsWith('/commits')) {
-      assert.equal(url.searchParams.get('per_page'), '1')
-      if (url.searchParams.has('since'))
-        assert.match(url.searchParams.get('since')!, /^2026-09/)
-      return Response.json(
-        [{ commit: { committer: { date: committedDate } } }],
-        {
-          headers: link(
-            url.pathname,
-            url.searchParams.has('since') ? 16 : 80,
-            'last'
-          )
-        }
-      )
     }
     if (url.pathname.endsWith('/releases'))
       return Response.json(options.releases ?? restReleases)
@@ -155,7 +164,7 @@ test('deterministic core and REST requests preserve maxima, zeros, licenses, ran
     ).license,
     'MIT'
   )
-  assert.equal(calls.length, 6)
+  assert.equal(calls.length, 5)
   assert.equal(calculateProjectRank(result, now), 14)
   assert.deepEqual(input, original)
 })
@@ -200,7 +209,7 @@ test('actual license file evidence is cached, explicit URLs win, NOASSERTION rem
   )
   assert.equal(explicit.license_url, 'https://example.org/custom')
   assert.equal(explicit.license, 'Apache-2.0')
-  assert.equal(calls.length, 6)
+  assert.equal(calls.length, 5)
 })
 
 test('optional license 404 never quarantines a repository', async () => {
@@ -312,7 +321,13 @@ test('null assets, missing metrics and nullable branches are unknown, never fabr
     [{ assets: [{}] }]
   ]) {
     const result = await provider({
-      fetch: fixture({ repo: repository({ defaultBranchRef: null }), releases })
+      fetch: fixture({
+        repo: repository({
+          defaultBranchRef: null,
+          releases: { totalCount: 1 }
+        }),
+        releases
+      })
     }).enrich(
       { ...project, monthly_downloads: 12, github_release_downloads: 40 },
       now
@@ -324,15 +339,196 @@ test('null assets, missing metrics and nullable branches are unknown, never fabr
 })
 
 test('empty releases prove a real zero', async () => {
+  const calls: string[] = []
   const result = await provider({
     fetch: fixture({
       repo: repository({ releases: { totalCount: 0 } }),
-      releases: []
+      calls,
+      handle: (url) => {
+        assert.ok(!url.pathname.endsWith('/releases'))
+        return undefined
+      }
     })
   }).enrich(project, now)
   assert.equal(result.github_release_downloads, 0)
   assert.equal(result.monthly_downloads, undefined)
+  assert.equal(result.release_count, 0)
+  assert.equal(calls.length, 4)
 })
+
+test('GraphQL release totals retain completeness evidence while REST can observe newer releases', async () => {
+  const input = {
+    ...project,
+    github_release_downloads: 777,
+    monthly_downloads: 55
+  }
+  const incomplete = await provider({
+    fetch: fixture({ repo: repository({ releases: { totalCount: 3 } }) })
+  }).enrich(input, now)
+  assert.equal(incomplete.release_count, 3)
+  assert.equal(incomplete.github_release_downloads, 777)
+  assert.equal(incomplete.monthly_downloads, 55)
+  const newer = await provider({
+    fetch: fixture({ repo: repository({ releases: { totalCount: 1 } }) })
+  }).enrich(project, now)
+  assert.equal(newer.release_count, 2)
+  assert.equal(newer.github_release_downloads, 120)
+  assert.equal(newer.monthly_downloads, 30)
+})
+
+test('separate commit counts validate selected dates and counts without merging partial data', async () => {
+  for (const target of [
+    {},
+    {
+      committedDate,
+      history: { totalCount: '80' },
+      recent: { totalCount: 16 }
+    },
+    { committedDate, history: { totalCount: 80 }, recent: { totalCount: -1 } },
+    {
+      committedDate: 'bad',
+      history: { totalCount: 80 },
+      recent: { totalCount: 16 }
+    },
+    { committedDate, history: { totalCount: 80 } }
+  ]) {
+    const input = { ...project, commit_count: 7 }
+    await assert.rejects(
+      provider({
+        fetch: fixture({
+          counts: {
+            data: { repository: { defaultBranchRef: { target } } }
+          }
+        })
+      }).enrich(input, now),
+      /Invalid GitHub commit counts/
+    )
+    assert.equal(input.commit_count, 7)
+  }
+  for (const counts of [
+    {},
+    { data: { repository: {} } },
+    {
+      data: { repository: { defaultBranchRef: null } },
+      errors: [{ type: 'FORBIDDEN' }]
+    }
+  ])
+    await assert.rejects(
+      provider({ fetch: fixture({ counts }) }).enrich(project, now),
+      /Invalid GitHub commit counts/
+    )
+})
+
+test('separate commit counts preserve real zeros, fresh dates and nullable branches', async () => {
+  const freshDate = '2026-12-02T00:00:00Z'
+  const result = await provider({
+    fetch: fixture({
+      counts: {
+        data: {
+          repository: {
+            defaultBranchRef: {
+              target: {
+                committedDate: freshDate,
+                history: { totalCount: 0 },
+                recent: { totalCount: 0 }
+              }
+            }
+          }
+        }
+      }
+    })
+  }).enrich(project, now)
+  assert.equal(result.commit_count, 0)
+  assert.equal(result.recent_commit_count, 0)
+  assert.equal(result.last_commit_pushed_at, freshDate)
+  for (const defaultBranchRef of [null, { target: null }]) {
+    const unknown = await provider({
+      fetch: fixture({
+        counts: {
+          data: { repository: { defaultBranchRef } }
+        }
+      })
+    }).enrich(project, now)
+    assert.equal(unknown.commit_count, undefined)
+    assert.equal(unknown.recent_commit_count, undefined)
+  }
+})
+
+for (const failure of [500, 502, 503, 504, 'transport', 'exhausted'] as const) {
+  test(`default SDK retries ${failure} on the same operation before completing or rejecting atomically`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: now.getTime() })
+    const calls: string[] = []
+    let attempts = 0
+    const input = { ...project, commit_count: 9, github_release_downloads: 777 }
+    const before = structuredClone(input)
+    const source = new GitHubProvider(
+      'private-token',
+      {
+        fetch: fixture({
+          calls,
+          handle: (_url, init) => {
+            if (!String(init?.body).includes('history')) return undefined
+            attempts++
+            if (attempts > 1 && failure !== 'exhausted') return undefined
+            if (failure === 'transport') throw new TypeError('fetch failed')
+            return Response.json(
+              { message: 'Unavailable' },
+              {
+                status: failure === 'exhausted' ? 503 : failure
+              }
+            )
+          }
+        })
+      },
+      {
+        now: () => Date.now(),
+        sleep: async (ms, signal) => {
+          signal?.throwIfAborted()
+          await new Promise<void>((resolve) => setTimeout(resolve, ms))
+        }
+      }
+    )
+    let done = false
+    const pending = source.enrich(input, now)
+    const checked =
+      failure === 'exhausted'
+        ? assert.rejects(
+            pending,
+            /GitHub commit counts request failed.*HTTP 503/
+          )
+        : pending.then((result) => {
+            assert.equal(result.commit_count, 80)
+            assert.equal(result.recent_commit_count, 16)
+            assert.equal(result.github_release_downloads, 120)
+            assert.equal(result.star_count, 64)
+            assert.equal(result.contributor_count, 2)
+            assert.equal(result.release_count, 2)
+            assert.equal(result.closed_issue_count, 32)
+            assert.equal(result.latest_stable_release_number, '2.0.0')
+          })
+    checked.then(
+      () => {
+        done = true
+      },
+      () => {
+        done = true
+      }
+    )
+    for (let i = 0; i < 1000 && !done; i++) {
+      await setImmediate()
+      t.mock.timers.tick(100)
+    }
+    assert.equal(done, true)
+    await checked
+    assert.equal(attempts, failure === 'exhausted' ? 4 : 2)
+    assert.equal(
+      calls.filter((call) => call === '/graphql').length,
+      1 + attempts
+    )
+    assert.equal(calls.filter((call) => call.includes('/releases?')).length, 1)
+    assert.deepEqual(input, before)
+  })
+}
 
 test('canonical identities route every followup without mutating the YAML identity or rank', async () => {
   {
@@ -384,16 +580,19 @@ test('null branches skip commit routes; malformed core or later REST failures ne
   }).enrich(project, now)
   assert.equal(result.commit_count, undefined)
   assert.ok(!calls.some((call) => call.includes('/commits')))
-  for (const target of ['core', 'releases', 'commits']) {
+  assert.equal(calls.filter((call) => call === '/graphql').length, 1)
+  for (const target of ['core', 'releases', 'counts']) {
     const input = { ...project, star_count: 999 }
     const before = structuredClone(input)
     await assert.rejects(
       provider({
         fetch: fixture({
-          handle: (url) => {
+          handle: (url, init) => {
             if (target === 'core' && url.pathname === '/graphql')
               return Response.json({ data: { repository: {} } })
             if (url.pathname.endsWith(`/${target}`))
+              return Response.json({}, { status: 502 })
+            if (target === 'counts' && String(init?.body).includes('history'))
               return Response.json({}, { status: 502 })
             return undefined
           }
@@ -595,6 +794,7 @@ test('null or malformed embedded asset counts stay unknown or reject', async () 
   for (const assets of [null, [null], [{}], [{ download_count: null }]]) {
     const result = await provider({
       fetch: fixture({
+        repo: repository({ releases: { totalCount: 1 } }),
         handle: (url) =>
           url.pathname.endsWith('/releases')
             ? Response.json([{ published_at: '2026-09-03', assets }])
@@ -692,7 +892,7 @@ test('primary rate limits wait for reset and recover; long waits fail', async ()
     })
   }).enrich(project, now)
   assert.equal(result.commit_count, 80)
-  assert.equal(graphql, 2)
+  assert.equal(graphql, 3)
   assert.match(warnings[0], /primary rate limit on POST \/graphql/)
   let calls = 0
   await assert.rejects(

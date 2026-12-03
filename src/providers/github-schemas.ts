@@ -65,13 +65,24 @@ export const restReleasesSchema = z.array(
     })
     .nullable()
 )
-export const commitsSchema = z.array(
-  z.object({
-    commit: z
-      .object({ committer: z.object({ date: timestamp.nullish() }).nullish() })
-      .optional()
-  })
-)
+export const commitCountsGraphqlSchema = z.object({
+  data: z.object({
+    repository: z.object({
+      defaultBranchRef: z
+        .object({
+          target: z
+            .object({
+              committedDate: timestamp.nullable(),
+              history: countConnection,
+              recent: countConnection
+            })
+            .nullable()
+        })
+        .nullable()
+    })
+  }),
+  errors: z.array(z.unknown()).max(0).optional()
+})
 export const contributorsSchema = z.array(z.object({}))
 export const licenseSchema = z.object({ html_url: z.string().nullish() })
 export const contributorsOverflowSchema = z.object({

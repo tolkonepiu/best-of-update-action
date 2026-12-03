@@ -51,10 +51,18 @@ projects:
   }
   const bootstrap = `
     const repository = ${JSON.stringify(repository)};
-    globalThis.fetch = async input => {
+    globalThis.fetch = async (input, init) => {
       const url = String(input);
       if (url.endsWith('/graphql')) {
         console.log('SMOKE_GITHUB_REQUEST');
+        if (JSON.parse(String(init?.body)).query.includes('history'))
+          return Response.json({data:{repository:{
+            defaultBranchRef: {target: {
+              committedDate: repository.pushedAt,
+              history: {totalCount: 12},
+              recent: {totalCount: 1}
+            }}
+          }}});
         return Response.json({data:{repository}});
       }
       if (url.endsWith('/license')) return Response.json({
@@ -67,13 +75,6 @@ projects:
         prerelease: false,
         assets: [null, {download_count: 7}]
       }]);
-      if (url.includes('/commits?')) return Response.json(
-        [{commit: {committer: {date: repository.pushedAt}}}],
-        {headers: {
-          link: '<https://api.github.com/repos/example/visible/commits?page=' +
-            (new URL(url).searchParams.has('since') ? 1 : 12) + '>; rel="last"'
-        }}
-      );
       if (url.includes('/contributors')) return Response.json([]);
       throw new Error('Unexpected smoke network request');
     };

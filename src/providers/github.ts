@@ -16,7 +16,7 @@ import {
   monthsForRate
 } from '../metadata.ts'
 import {
-  commitsSchema,
+  commitCountsGraphqlSchema,
   contributorsSchema,
   contributorsOverflowSchema,
   coreGraphqlSchema,
@@ -118,6 +118,13 @@ const coreQuery = `query($owner:String!,$repo:String!){
     pullRequests{totalCount}
     defaultBranchRef{target{... on Commit{committedDate}}}
     releases(first:1){totalCount}
+  }
+}`
+const commitCountsQuery = `query($owner:String!,$repo:String!,$since:GitTimestamp!){
+  repository(owner:$owner,name:$repo){
+    defaultBranchRef{target{... on Commit{
+      committedDate history{totalCount} recent:history(since:$since){totalCount}
+    }}}
   }
 }`
 
@@ -335,29 +342,32 @@ export class GitHubProvider {
       )
     ).data.data.repository
     const canonical = repositoryParameters(r.nameWithOwner ?? id)
-    const releases = await this.collectReleases(id, canonical)
+    const releases: RepositoryDto['releases'] =
+      r.releases.totalCount === 0
+        ? { nodes: [], totalCount: 0, hasNextPage: false }
+        : await this.collectReleases(id, canonical)
+    releases.totalCount = Math.max(
+      r.releases.totalCount,
+      releases.totalCount ?? 0
+    )
     const result = normalizeGraphql({ data: { repository: r } })
     if (r.defaultBranchRef?.target) {
-      const commits = 'GET /repos/{owner}/{repo}/commits'
-      const all = await this.request(
-        id,
-        commits,
-        { ...canonical, per_page: 1 },
-        commitsSchema,
-        'commits'
-      )
-      const recent = await this.request(
-        id,
-        commits,
-        { ...canonical, per_page: 1, since },
-        commitsSchema,
-        'commits'
-      )
-      result.commit = {
-        date: r.defaultBranchRef.target.committedDate,
-        total: listCount(all),
-        recent: listCount(recent)
-      }
+      const counts = (
+        await this.request(
+          id,
+          'POST /graphql',
+          { query: commitCountsQuery, variables: { ...canonical, since } },
+          commitCountsGraphqlSchema,
+          'commit counts'
+        )
+      ).data.data.repository.defaultBranchRef?.target
+      result.commit = counts
+        ? {
+            date: counts.committedDate,
+            total: counts.history.totalCount,
+            recent: counts.recent.totalCount
+          }
+        : null
     }
     result.releases = releases
     result.licenseUrl = await this.collectLicenseUrl(id, canonical)
