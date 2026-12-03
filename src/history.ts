@@ -97,21 +97,23 @@ export function writeHistory(projects: Project[]): string {
     Object.fromEntries(
       Object.entries(project).map(([key, value]) => [
         key,
-        typeof value === 'object' && value !== null
-          ? JSON.stringify(value, (_key, nested: unknown) =>
-              nested !== null &&
-              typeof nested === 'object' &&
-              !Array.isArray(nested)
-                ? Object.fromEntries(
-                    Object.entries(nested).sort(([left], [right]) =>
-                      left < right ? -1 : left > right ? 1 : 0
+        key === 'score' && typeof value === 'number'
+          ? value.toFixed(1)
+          : typeof value === 'object' && value !== null
+            ? JSON.stringify(value, (_key, nested: unknown) =>
+                nested !== null &&
+                typeof nested === 'object' &&
+                !Array.isArray(nested)
+                  ? Object.fromEntries(
+                      Object.entries(nested).sort(([left], [right]) =>
+                        left < right ? -1 : left > right ? 1 : 0
+                      )
                     )
-                  )
-                : nested
-            )
-          : typeof value === 'boolean'
-            ? String(value)
-            : value
+                  : nested
+              )
+            : typeof value === 'boolean'
+              ? String(value)
+              : value
       ])
     )
   )

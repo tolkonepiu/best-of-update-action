@@ -3,9 +3,9 @@ import test from 'node:test'
 import { defaultConfig, parseDocument } from '../src/config.ts'
 import {
   calculateProjectRank,
+  calculateProjectScore,
   groupProjects,
   prepareProjects as prepareFlatProjects,
-  roundHalfEven,
   visibleProjects
 } from '../src/projects.ts'
 import type { Config, Project } from '../src/model.ts'
@@ -20,6 +20,10 @@ const config: Config = {
   require_license: false,
   allowed_licenses: [],
   project_dead_months: 0
+}
+
+function approximately(actual: number, expected: number): void {
+  assert.ok(Math.abs(actual - expected) < 1e-12, `${actual} ≈ ${expected}`)
 }
 
 function prepareProjects(
@@ -39,7 +43,7 @@ function prepareProjects(
   return prepareFlatProjects(document.projects, config, now)
 }
 
-test('exact legacy score contributions and Python ties-to-even', () => {
+test('grouped fractional score matches the formula and rounds only the final rank', () => {
   const project: Project = {
     name: 'sample',
     homepage: 'https://example.org',
@@ -49,7 +53,7 @@ test('exact legacy score contributions and Python ties-to-even', () => {
     release_count: 2,
     latest_stable_release_number: '1.2.3',
     latest_stable_release_published_at: '2026-11-01',
-    updated_at: '2026-11-01',
+    last_commit_pushed_at: '2026-11-01',
     created_at: '2020-01-01',
     dependent_project_count: 1000,
     star_count: 1000,
@@ -62,28 +66,16 @@ test('exact legacy score contributions and Python ties-to-even', () => {
     monthly_downloads: 1000,
     recent_commit_count: 1000
   }
-  assert.equal(calculateProjectRank(project, now), 35)
-  const contributions: [keyof Project, number][] = [
-    ['dependent_project_count', 5],
-    ['star_count', 2],
-    ['fork_count', 3],
-    ['contributor_count', 2],
-    ['commit_count', 2],
-    ['watchers_count', 2],
-    ['greasy_fork_fan_score', 2],
-    ['closed_issue_count', 2],
-    ['monthly_downloads', 2],
-    ['recent_commit_count', 4]
-  ]
-  for (const [field, expected] of contributions)
-    assert.equal(
-      calculateProjectRank({ name: 'one', [field]: 1000 }, now),
-      expected,
-      field
-    )
-  assert.deepEqual(
-    [0.5, 1.5, 2.5, 3.5, -0.5, -1.5, -2.5].map(roundHalfEven),
-    [0, 2, 2, 4, 0, -2, -2]
+  const expected =
+    0.645 * (3 * Math.log1p(1000) + Math.log1p(2000) + 3 + 2 + 0.75 * 8)
+  approximately(calculateProjectScore(project, now), expected)
+  assert.equal(calculateProjectRank(project, now), Math.round(expected))
+  approximately(
+    calculateProjectScore(
+      { ...project, commit_count: 0, greasy_fork_fan_score: 0 },
+      now
+    ),
+    expected
   )
   assert.equal(calculateProjectRank({ name: 'missing' }, now), 0)
   assert.equal(
@@ -94,6 +86,286 @@ test('exact legacy score contributions and Python ties-to-even', () => {
     0
   )
   assert.equal(calculateProjectRank({ ...project, resource: true }, now), 0)
+})
+
+test('unknown and measured zero metrics have no penalties; activity and monorepos are capped', () => {
+  const zero: Project = {
+    name: 'zero',
+    star_count: 0,
+    fork_count: 0,
+    watchers_count: 0,
+    contributor_count: 0,
+    recent_commit_count: 0,
+    closed_issue_count: 0,
+    dependent_project_count: 0,
+    monthly_downloads: 0
+  }
+  assert.equal(calculateProjectScore(zero, now), 0)
+  assert.equal(calculateProjectScore({ name: 'unknown' }, now), 0)
+  const active = {
+    name: 'active',
+    recent_commit_count: 1e9,
+    closed_issue_count: 1e9,
+    contributor_count: 1e9
+  }
+  assert.equal(calculateProjectScore(active, now), 0.645 * 5)
+  assert.equal(
+    calculateProjectScore({ ...active, monorepo: true }, now),
+    0.645 * 1.5
+  )
+  assert.equal(
+    calculateProjectScore(active, now, {
+      ...config,
+      projectrank_maintenance_cap: 1,
+      projectrank_community_cap: 0.5
+    }),
+    0.645 * 1.5
+  )
+})
+
+test('adoption counts registry sources once, excludes GitHub when a registry is known, and retains dependents', () => {
+  const score = (project: Omit<Project, 'name'>) =>
+    calculateProjectScore({ name: 'downloads', ...project }, now) / 0.645
+  const github = { monthly_download_sources: { github: 1000 } }
+  approximately(
+    score({ metadata: github, monthly_downloads: 1000 }),
+    0.5 * Math.log1p(1000)
+  )
+  approximately(
+    score({
+      monthly_downloads: 1030,
+      npm_monthly_downloads: 10,
+      metadata: {
+        monthly_download_sources: { github: 1000, npm: 10, pypi: 20 }
+      },
+      dependent_project_count: 5
+    }),
+    Math.log1p(35)
+  )
+  assert.equal(
+    score({
+      monthly_downloads: 1000,
+      metadata: { monthly_download_sources: { github: 1000, npm: 0 } }
+    }),
+    0
+  )
+  approximately(
+    score({ metadata: github, dependent_project_count: 5 }),
+    Math.log1p(5)
+  )
+  approximately(
+    score({
+      npm_monthly_downloads: 10,
+      pypi_monthly_downloads: 20,
+      cargo_monthly_downloads: 30
+    }),
+    Math.log1p(60)
+  )
+  approximately(score({ monthly_downloads: 25 }), Math.log1p(25))
+  approximately(
+    score({
+      monthly_downloads: 1035,
+      metadata: { monthly_download_sources: { github: 1000, npm: 30 } }
+    }),
+    Math.log1p(35)
+  )
+  approximately(
+    score({
+      metadata: {
+        monthly_download_sources: { conda: 20, dockerhub: 30, github: 1000 }
+      }
+    }),
+    Math.log1p(50)
+  )
+})
+
+test('quality bonuses reject fallback homepages and unknown licenses, and use default-branch maintenance', () => {
+  const bonus = 0.645 * 0.75
+  const score = (project: Omit<Project, 'name'>) =>
+    calculateProjectScore({ name: 'quality', ...project }, now)
+  assert.equal(
+    score({
+      homepage: 'https://github.com/a/b',
+      github_url: 'https://github.com/a/b'
+    }),
+    0
+  )
+  assert.equal(score({ homepage: 'https://example.org' }), bonus)
+  for (const license of [
+    'NOASSERTION',
+    'https://example.org/license',
+    'invalid'
+  ])
+    assert.equal(score({ license }), 0)
+  assert.equal(score({ license: 'MIT' }), bonus * 2)
+  assert.equal(score({ license: 'GPL-3.0' }), bonus)
+  for (const latest_stable_release_number of [
+    'agent-v2.4.366',
+    'pkg@1.2.3',
+    'v1.2.3'
+  ])
+    assert.equal(score({ latest_stable_release_number }), bonus)
+  for (const latest_stable_release_number of ['1', '1.2', 'latest'])
+    assert.equal(score({ latest_stable_release_number }), 0)
+  assert.equal(
+    score({ updated_at: '2026-12-01', last_commit_pushed_at: '2025-01-01' }),
+    0
+  )
+  assert.equal(score({ last_commit_pushed_at: '2026-10-01' }), bonus)
+  assert.equal(score({ last_commit_pushed_at: '2026-09-01' }), 0)
+  assert.equal(
+    score({ latest_stable_release_published_at: '2026-07-01' }),
+    bonus
+  )
+  assert.equal(score({ latest_stable_release_published_at: '2026-06-01' }), 0)
+  assert.equal(score({ created_at: '2026-06-01' }), bonus)
+  for (const field of [
+    'last_commit_pushed_at',
+    'latest_stable_release_published_at',
+    'created_at'
+  ])
+    assert.equal(score({ [field]: '2027-01-01' }), 0)
+})
+
+test('all group weights affect the score and can independently disable a signal', () => {
+  const project: Project = {
+    name: 'weighted',
+    star_count: 100,
+    npm_monthly_downloads: 100,
+    recent_commit_count: 100,
+    contributor_count: 100,
+    license: 'MIT'
+  }
+  const weights = [
+    'projectrank_popularity_weight',
+    'projectrank_adoption_weight',
+    'projectrank_maintenance_weight',
+    'projectrank_community_weight',
+    'projectrank_quality_weight'
+  ] as const
+  const disabled = { ...config }
+  for (const key of weights) disabled[key] = 0
+  assert.equal(calculateProjectScore(project, now, disabled), 0)
+  const expected = [
+    Math.log1p(100),
+    Math.log1p(100),
+    0.5 * Math.log1p(100),
+    2,
+    2
+  ]
+  for (const [index, key] of weights.entries()) {
+    assert.equal(
+      calculateProjectScore(project, now, { ...disabled, [key]: 1 }),
+      0.645 * expected[index]!
+    )
+  }
+})
+
+test('rank sorting uses full precision, manual floors, and integer filtering rather than stored CSV score', () => {
+  const projects: Project[] = [
+    { name: 'stars', star_count: 10, score: 1000 },
+    { name: 'forks', star_count: 9, fork_count: 1 },
+    { name: 'manual', projectrank: 20 },
+    { name: 'resource', resource: true, projectrank: 99, score: 99 }
+  ]
+  const original = structuredClone(projects)
+  const result = prepareFlatProjects(projects, config, now)
+  assert.deepEqual(
+    result.map((p) => p.name),
+    ['resource', 'manual', 'forks', 'stars']
+  )
+  const stars = result.find((p) => p.name === 'stars')!
+  const forks = result.find((p) => p.name === 'forks')!
+  assert.equal(stars.projectrank, forks.projectrank)
+  assert.ok(forks.score! > stars.score!)
+  assert.equal(result[1]!.score, 20)
+  assert.equal(result[0]!.score, 0)
+  assert.equal(result[0]!.projectrank, 0)
+  assert.deepEqual(projects, original)
+  const threshold = prepareFlatProjects(
+    [{ name: 'round', star_count: 8 }],
+    {
+      ...config,
+      min_projectrank: 3
+    },
+    now
+  )[0]!
+  assert.ok(threshold.score! < 3)
+  assert.equal(threshold.projectrank, 3)
+  assert.equal(threshold.show, true)
+  assert.deepEqual(
+    prepareFlatProjects(
+      projects,
+      { ...config, sort_by: 'star_count' },
+      now
+    ).map((p) => p.name),
+    ['resource', 'stars', 'forks', 'manual']
+  )
+})
+
+test('small categories use global score percentiles, categories of ten use local percentiles', () => {
+  const large = Array.from({ length: 10 }, (_, index) => ({
+    name: `large-${index}`,
+    category: 'large',
+    projectrank: 20 + index
+  }))
+  const small = [{ name: 'singleton', category: 'small', projectrank: 10 }]
+  const result = prepareFlatProjects([...large, ...small], config, now)
+  assert.equal(
+    result.find((p) => p.name === 'singleton')!.projectrank_placing,
+    3
+  )
+  assert.equal(result.find((p) => p.name === 'large-9')!.projectrank_placing, 1)
+  assert.equal(result.find((p) => p.name === 'large-6')!.projectrank_placing, 2)
+  assert.equal(result.find((p) => p.name === 'large-5')!.projectrank_placing, 3)
+  assert.deepEqual(prepareFlatProjects([], config, now), [])
+})
+
+test('sorting and placing retain differences hidden by both integer rank and one-decimal CSV precision', () => {
+  const result = prepareFlatProjects(
+    [
+      { name: 'more-stars', star_count: 1001, fork_count: 1000 },
+      { name: 'more-forks', star_count: 1000, fork_count: 1005 }
+    ],
+    config,
+    now
+  )
+  assert.equal(result[0]!.name, 'more-forks')
+  assert.equal(result[0]!.projectrank, result[1]!.projectrank)
+  assert.equal(result[0]!.score!.toFixed(1), result[1]!.score!.toFixed(1))
+  assert.ok(result[0]!.score! > result[1]!.score!)
+  assert.deepEqual(
+    result.map((p) => p.projectrank_placing),
+    [1, 3]
+  )
+})
+
+test('group adoption retains registry and GitHub source identities without mutating input', () => {
+  const input: Project[] = [
+    { name: 'Group', group: true, group_id: 'g' },
+    {
+      name: 'registry',
+      group_id: 'g',
+      monthly_downloads: 10,
+      metadata: { monthly_download_sources: { npm: 10 } }
+    },
+    {
+      name: 'github',
+      group_id: 'g',
+      monthly_downloads: 1000,
+      metadata: { monthly_download_sources: { github: 1000 } }
+    }
+  ]
+  const original = structuredClone(input)
+  const result = prepareFlatProjects(input, config, now)
+  const group = result.find((p) => p.group)!
+  assert.equal(group.score, 0.645 * Math.log1p(10))
+  assert.equal(group.monthly_downloads, 1010)
+  assert.deepEqual(group.metadata?.monthly_download_sources, {
+    npm: 10,
+    github: 1000
+  })
+  assert.deepEqual(input, original)
 })
 
 test('filters apply to zero values, resources, explicit show, and required fields', () => {
@@ -307,6 +579,7 @@ test('confirmed missing repositories stay auditable without rank, visibility, or
     github_id: 'example/missing',
     show: true,
     projectrank: 99,
+    score: 99,
     projectrank_placing: 1,
     trending: -3,
     new_addition: true,
@@ -327,6 +600,7 @@ test('confirmed missing repositories stay auditable without rank, visibility, or
   assert.equal(row.star_count, undefined)
   assert.equal(row.commit_count, undefined)
   for (const key of [
+    'score',
     'projectrank',
     'projectrank_placing',
     'trending',

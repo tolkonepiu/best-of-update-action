@@ -83,7 +83,7 @@ import text columns as text when opening them in spreadsheet software.
 
 ```yaml
 configuration:
-  min_projectrank: 10
+  min_projectrank: 12
   min_stars: 100
   require_license: true
   allowed_licenses: [MIT, Apache-2.0]
@@ -126,7 +126,10 @@ Unknown configuration keys and invalid values are errors. See
 
 | Options | Defaults |
 |---|---|
-| `min_projectrank`, `min_stars`, `min_description_length` | 10, 100, 10 |
+| `min_projectrank`, `min_stars`, `min_description_length` | 12, 100, 10 |
+| `projectrank_popularity_weight`, `projectrank_adoption_weight` | 2, 1 |
+| `projectrank_maintenance_weight`, `projectrank_community_weight`, `projectrank_quality_weight` | 1, 1, 0.75 |
+| `projectrank_maintenance_cap`, `projectrank_community_cap` | 3, 2 |
 | `require_license`, `require_repo`, `require_homepage` | true, false, true |
 | `use_homepage`, `hide_archived` | false, false |
 | `project_inactive_months`, `project_dead_months`, `project_new_months` | 6, 12, 6 |
@@ -199,40 +202,69 @@ not expanded into guessed versions.
 
 ## Project rank
 
-Project rank is an activity/popularity heuristic, not a quality guarantee.
+Project rank combines popularity, adoption, capped activity, and quality signals;
+it is not a quality guarantee.
 The calculation is implemented in [`src/projects.ts`](src/projects.ts).
 
-The score starts at zero and receives these bonuses:
+Let `L(x) = ln(1 + x)`. Unknown and zero metrics contribute zero, without
+penalties. Metrics remain fractional until the final rank:
+
+```text
+P = L(stars) + 0.25·L(forks) + 0.25·L(watchers)
+A = L(registry_monthly_downloads + dependent_project_count)
+M = min(3, 0.5·L(recent_commit_count) + 0.25·L(closed_issue_count))
+C = min(2, 0.5·L(contributor_count))
+score = 0.645 · (2·P + A + M + C + 0.75·B)
+projectrank = round(score)
+```
+
+`B` is the sum of these quality bonuses (0–8 points):
 
 | Condition | Points |
 |---|---|
-| Both a homepage and description are present | +1 |
-| A GitHub URL is present | +1 |
-| A license is present | +1 |
+| A homepage different from `github_url` is present | +1 |
+| The license is a recognized SPDX identifier or expression, not `NOASSERTION` or a custom URL | +1 |
 | The license passes the built-in permissive-license check in [`src/licenses.ts`](src/licenses.ts) | +1 |
 | More than one release | +1 |
-| The latest stable release number is valid, normalized SemVer | +1 |
+| The latest stable release tag contains `major.minor.patch`, recognized by `semver.coerce` (including `agent-v2.4.366` and `pkg@1.2.3`) | +1 |
 | The latest stable release was published less than 6 months ago | +1 |
-| The project was updated less than 3 months ago | +1 |
+| The default branch's `last_commit_pushed_at` is less than 3 months old | +1 |
 | The project was created at least 6 months ago | +1 |
 
-Each positive metric `n` then contributes `roundHalfEven(ln(n) / divisor) + offset`.
-`ln` is the natural logarithm; exact half ties round to the nearest even integer.
+Registry downloads combine known npm, PyPI, Cargo, Conda, and Docker Hub monthly
+sources, without counting a provider twice. An explicit aggregate
+`monthly_downloads` also contributes any amount not already attributed to a
+source. GitHub downloads are excluded from registry adoption. If neither a
+registry source nor a positive dependent count is known, adoption falls back to
+`0.5·L(github_release_monthly)`. A known registry zero does not use this fallback.
+Total commits and Greasy Fork fan scores no longer affect rank.
 
-| Metric | Divisor | Offset | Contribution when exactly zero |
-|---|---|---|---|
-| `dependent_project_count` | 1.5 | 0 | 0 |
-| `fork_count` | 2 | 0 | 0 |
-| `contributor_count`, `commit_count` | 2 | -1 | 0 |
-| `star_count`, `watchers_count`, `greasy_fork_fan_score`, `closed_issue_count`, `monthly_downloads` | 2 | -1 | -1 |
-| `recent_commit_count` | 1.5 | -1 | -1 |
+GitHub monthly downloads sum asset downloads for non-draft releases published
+within the last six calendar months (including prereleases), divided by the
+months since the oldest qualifying release, clamped to 1–6 months. Releases
+without assets do not establish a measured zero; no assets in the window means
+unknown. `github_release_downloads` remains the lifetime total for display.
+Repositories with root `package.json` or `pyproject.toml` files emit warnings
+when the corresponding `npm_id` or `pypi_id` is missing.
 
-Unknown metrics contribute nothing; they are not treated as measured zeros.
-Age checks use UTC calendar-month differences, not fixed numbers of days.
-The final calculated score is clamped to zero. A manually supplied `projectrank`
-is a floor: the larger of that value and the calculated score is used.
-Entries marked `resource: true` always have rank zero. Group metrics are
-aggregated before calculating the group's rank.
+Set `monorepo: true` on entries whose repository metrics describe a larger
+parent product: maintenance is additionally capped at 1.5 and community
+contributes zero. The five `projectrank_*_weight` options and two
+`projectrank_*_cap` options above accept nonnegative numbers, including zero.
+
+Bonus age checks use UTC calendar-month differences, not fixed numbers of days;
+future dates do not receive recency bonuses. A manually supplied `projectrank`
+remains a floor for both rank and sorting score. Resources always have rank and
+score zero. Group metrics and download sources are aggregated before ranking.
+
+With `sort_by: projectrank`, sorting uses the full-precision `score`, not the
+rounded rank. CSV history stores `score` with one decimal; displayed ranks,
+`min_projectrank`, and rank-change history use the integer rank. Medals use the
+90th/60th percentiles of scores within categories of at least ten ranked
+non-resource entries; smaller categories use the scores of all ranked entries.
+
+The default `min_projectrank` is now **12** (previously 10), to account for the
+new formula's compressed low end. An explicitly configured threshold is unchanged.
 
 ## License
 

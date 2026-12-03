@@ -113,6 +113,8 @@ const Client = Octokit.plugin(retry, throttling)
 const query = `query($owner:String!,$repo:String!,$since:GitTimestamp!){
   repository(owner:$owner,name:$repo){
     name nameWithOwner description homepageUrl createdAt pushedAt isArchived
+    packageJson:object(expression:"HEAD:package.json"){__typename}
+    pyprojectToml:object(expression:"HEAD:pyproject.toml"){__typename}
     licenseInfo{spdxId}
     stargazers{totalCount} forks{totalCount} watchers{totalCount}
     openIssues:issues(states:OPEN){totalCount} closedIssues:issues(states:CLOSED){totalCount}
@@ -130,6 +132,8 @@ const query = `query($owner:String!,$repo:String!,$since:GitTimestamp!){
 const coreQuery = `query($owner:String!,$repo:String!){
   repository(owner:$owner,name:$repo){
     name nameWithOwner description homepageUrl createdAt pushedAt isArchived
+    packageJson:object(expression:"HEAD:package.json"){__typename}
+    pyprojectToml:object(expression:"HEAD:pyproject.toml"){__typename}
     licenseInfo{spdxId}
     stargazers{totalCount} forks{totalCount} watchers{totalCount}
     openIssues:issues(states:OPEN){totalCount} closedIssues:issues(states:CLOSED){totalCount}
@@ -527,6 +531,14 @@ export class GitHubProvider {
     const metadata = (p.metadata ??= {})
     delete metadata.github_unavailable
     delete metadata.github_block_reason
+    for (const [exists, file, field] of [
+      [r.hasPackageJson, 'package.json', 'npm_id'],
+      [r.hasPyprojectToml, 'pyproject.toml', 'pypi_id']
+    ] as const)
+      if (exists && !p[field])
+        this.dependencies.warn?.(
+          `GitHub repository ${p.github_id} has root ${file} but no ${field}; registry downloads are not collected`
+        )
     p.github_url = `https://github.com/${project.github_id}`
     if (!validUrl(p.homepage)) p.homepage = undefined
     p.name ||= r.name ?? ''
@@ -570,6 +582,17 @@ export class GitHubProvider {
       }
     }
     const downloads = releaseDownloads(r, now)
+    if (downloads.status === 'complete' && downloads.monthly !== undefined)
+      monthly(p, 'github', downloads.monthly)
+    else if (metadata.monthly_download_sources?.github !== undefined) {
+      monthly(p, 'github', 0)
+      delete metadata.monthly_download_sources!.github
+      if (
+        p.monthly_downloads === 0 &&
+        Object.keys(metadata.monthly_download_sources!).length === 0
+      )
+        delete p.monthly_downloads
+    }
     if (downloads.status === 'incomplete') {
       // Missing asset counts stay unknown rather than being reported as zero.
       this.dependencies.warn?.(
@@ -578,7 +601,6 @@ export class GitHubProvider {
       return p
     }
     p.github_release_downloads = downloads.total
-    if (downloads.monthly !== undefined) monthly(p, 'github', downloads.monthly)
     return p
   }
 }
@@ -592,7 +614,15 @@ function releaseDownloads(r: RepositoryDto, now: Date): ReleaseDownloads {
   )
     return { status: 'incomplete' }
   let total = 0
+  let recent: number | undefined
   let first: string | undefined
+  const cutoff = new Date(now)
+  cutoff.setUTCDate(1)
+  cutoff.setUTCMonth(cutoff.getUTCMonth() - 6)
+  const lastDay = new Date(
+    Date.UTC(cutoff.getUTCFullYear(), cutoff.getUTCMonth() + 1, 0)
+  ).getUTCDate()
+  cutoff.setUTCDate(Math.min(now.getUTCDate(), lastDay))
   for (const release of nodes) {
     if (
       !release ||
@@ -600,17 +630,25 @@ function releaseDownloads(r: RepositoryDto, now: Date): ReleaseDownloads {
       release.releaseAssets.pageInfo?.hasNextPage !== false
     )
       return { status: 'incomplete' }
-    if (release.publishedAt && (!first || release.publishedAt < first))
-      first = release.publishedAt
+    const published = release.publishedAt
+      ? new Date(release.publishedAt)
+      : undefined
+    const qualifies =
+      !release.isDraft && published && published >= cutoff && published <= now
+    if (qualifies && (!first || published.toISOString() < first))
+      first = published.toISOString()
     for (const asset of release.releaseAssets.nodes) {
       if (asset?.downloadCount == null) return { status: 'incomplete' }
       total += asset.downloadCount
+      if (qualifies) recent = (recent ?? 0) + asset.downloadCount
     }
   }
   const months = monthsForRate(first, now)
   return {
     status: 'complete',
     total,
-    ...(months ? { monthly: Math.floor(total / months) } : {})
+    ...(months && recent !== undefined
+      ? { monthly: Math.floor(recent / Math.min(6, months)) }
+      : {})
   }
 }
