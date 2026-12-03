@@ -167,9 +167,6 @@ test('schemas validate recursive records and typed metadata while preserving cus
     metadata: {
       monthly_download_sources: { npm: 15, pypi: 20 },
       dockerhub_star_contribution: 2,
-      github_release_downloads_incomplete: true,
-      stale_fields: ['star_count'],
-      stale_reason: 'request failed',
       commercial: true,
       custom: { nested: 'value' }
     }
@@ -182,9 +179,7 @@ test('schemas validate recursive records and typed metadata while preserving cus
   for (const metadata of [
     { monthly_download_sources: { npm: -1 } },
     { monthly_download_sources: { npm: '15' } },
-    { github_release_downloads_incomplete: 'true' },
     { dockerhub_star_contribution: -1 },
-    { stale_fields: [123] },
     { commercial: 1 }
   ])
     assert.equal(

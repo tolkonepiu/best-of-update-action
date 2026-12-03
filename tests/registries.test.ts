@@ -6,7 +6,7 @@ import {
 } from '../src/providers/index.ts'
 import { parseDocument } from '../src/config.ts'
 import { mavenDefinition } from '../src/providers/maven.ts'
-import type { Clock, Dependencies } from '../src/http.ts'
+import type { Dependencies } from '../src/http.ts'
 import type { Project } from '../src/model.ts'
 import { defaultConfig } from '../src/config.ts'
 import { renderList } from '../src/render.ts'
@@ -29,18 +29,6 @@ async function enrichPackages(
 }
 
 const now = new Date('2026-12-03T00:00:00Z')
-function virtualClock(): Clock {
-  let time = now.getTime()
-  return {
-    now: () => time,
-    random: () => 0.5,
-    sleep: async (ms) => {
-      // shortcut: deadline alarms stay pending, use the HTTP manual clock for deadline assertions.
-      if (ms >= 300_000) return new Promise<void>(() => {})
-      time += ms
-    }
-  }
-}
 test('definitions expose deterministic collection order and shared ID selection', () => {
   const providers = providerDefinitions
   assert.deepEqual(
@@ -95,7 +83,7 @@ test('scoped npm ID encoded at fixed origins; package license never overrides Gi
     {
       name: 'test',
       github_id: 'owner/repo',
-      npm_id: '@scope/a"b',
+      npm_id: '@scope/a.b',
       monthly_downloads: 7
     },
     now,
@@ -113,10 +101,10 @@ test('scoped npm ID encoded at fixed origins; package license never overrides Gi
   assert.equal(p.license, undefined)
   assert.equal(p.npm_monthly_downloads, 0)
   assert.equal(p.monthly_downloads, 7)
-  assert.equal(urls[0], 'https://registry.npmjs.org/%40scope%2Fa%22b')
+  assert.equal(urls[0], 'https://registry.npmjs.org/%40scope%2Fa.b')
   assert.equal(
     urls[1],
-    'https://api.npmjs.org/downloads/point/last-month/%40scope%2Fa%22b'
+    'https://api.npmjs.org/downloads/point/last-month/%40scope%2Fa.b'
   )
 })
 
@@ -137,7 +125,6 @@ for (const [id, normalized] of [
     }
     const original = structuredClone(project)
     const result = await enrichPackages(project, now, {
-      clock: virtualClock(),
       warn: (message) => warnings.push(message),
       fetch: async (input) => {
         const url = String(input)
@@ -296,7 +283,6 @@ test('429 bounded retries respect Retry-After then fail closed', async () => {
   let calls = 0
   await assert.rejects(
     enrichPackages({ name: 'test', cargo_id: 'test' }, now, {
-      clock: virtualClock(),
       retries: 1,
       fetch: async () => {
         calls++
@@ -319,7 +305,6 @@ for (const registry of ['npm', 'pypi', 'cargo']) {
     if (registry === 'pypi') project.pypi_id = 'test'
     if (registry === 'cargo') project.cargo_id = 'test'
     const result = await enrichPackages(project, now, {
-      clock: virtualClock(),
       fetch: async (input) => {
         const url = String(input)
         const attempt = (attempts.get(url) ?? 0) + 1
@@ -327,7 +312,7 @@ for (const registry of ['npm', 'pypi', 'cargo']) {
         if (attempt === 1)
           return new Response(null, {
             status: 429,
-            headers: { 'retry-after': '65' }
+            headers: { 'retry-after': '0' }
           })
         if (url.includes('pypistats'))
           return Response.json({ data: { last_month: 20 } })
@@ -487,4 +472,27 @@ test('Docker stars and monthly contributions stay sourcewise idempotent', async 
   assert.equal(second.star_count, 10)
   assert.equal(second.monthly_downloads, 30)
   assert.equal(second.metadata?.dockerhub_star_contribution, 3)
+})
+
+test('npm IDs that are not valid package names are rejected before any request', async () => {
+  for (const npm_id of [
+    '..',
+    '@scope/..',
+    'a"b',
+    'a b',
+    '@scope/a/b',
+    '.hidden'
+  ]) {
+    let calls = 0
+    await assert.rejects(
+      enrichPackages({ name: 'test', npm_id }, now, {
+        fetch: async () => {
+          calls++
+          return Response.json({})
+        }
+      }),
+      /Invalid npm ID/
+    )
+    assert.equal(calls, 0)
+  }
 })

@@ -64,11 +64,8 @@ function createProjectMetadataSchema<D extends ProviderDefinitions>(
       )
       .optional(),
     dockerhub_star_contribution: nonNegativeNumberSchema.optional(),
-    github_release_downloads_incomplete: z.boolean().optional(),
     github_unavailable: z.enum(['not_found', 'blocked']).optional(),
     github_block_reason: z.enum(['dmca', 'tos', 'legal', 'other']).optional(),
-    stale_fields: z.array(nonEmptyStringSchema).optional(),
-    stale_reason: nonEmptyStringSchema.optional(),
     commercial: z.boolean().optional()
   })
 }

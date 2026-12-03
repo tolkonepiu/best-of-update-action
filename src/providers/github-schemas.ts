@@ -68,9 +68,6 @@ const graphqlErrorsSchema = z.object({
     )
     .nonempty()
 })
-export const graphqlExceptionSchema = z.object({
-  response: z.object({ data: z.unknown() })
-})
 export const repositoryNotFoundSchema = z.object({
   data: z.object({ repository: z.null() }),
   errors: z.tuple([
@@ -104,16 +101,15 @@ export function hasResourceFault(raw: unknown): boolean {
 export const restReleasesSchema = z.array(
   z
     .object({
-      id: integer.positive(),
       published_at: timestamp.nullish(),
       tag_name: z.string().nullish(),
       draft: z.boolean().optional(),
-      prerelease: z.boolean().optional()
+      prerelease: z.boolean().optional(),
+      assets: z
+        .array(z.object({ download_count: integer.nullish() }).nullable())
+        .nullish()
     })
     .nullable()
-)
-export const restAssetsSchema = z.array(
-  z.object({ download_count: integer.nullish() }).nullable()
 )
 export const commitsSchema = z.array(
   z.object({
@@ -124,7 +120,6 @@ export const commitsSchema = z.array(
 )
 export const contributorsSchema = z.array(z.object({}))
 export const licenseSchema = z.object({ html_url: z.string().nullish() })
-export const errorStatusSchema = z.object({ status: z.number().optional() })
 export const contributorsOverflowSchema = z.object({
   status: z.literal(403),
   response: z.object({

@@ -13,7 +13,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { run } from '../src/runner.ts'
 import { parseHistory, writeHistory } from '../src/history.ts'
-import { HttpClient, RateLimitError } from '../src/http.ts'
+import { HttpClient } from '../src/http.ts'
 import { z } from 'zod'
 import { setImmediate } from 'node:timers/promises'
 import type { Project } from '../src/model.ts'
@@ -22,7 +22,6 @@ import { npmDefinition } from '../src/providers/npm.ts'
 import { pypiDefinition } from '../src/providers/pypi.ts'
 import { cargoDefinition } from '../src/providers/cargo.ts'
 import type { RunOptions } from '../src/runner.ts'
-import type { DefinitionContract } from '../src/providers/types.ts'
 
 const now = new Date('2026-12-03T12:00:00Z')
 const fixture = `
@@ -679,7 +678,6 @@ projects:
         ...githubDefinition,
         enrich: async (project, context) => {
           assert.equal(context.now, now)
-          assert.equal(context.previous?.name, 'composed')
           sharedHttp = context.http
           sharedGithub = context.github
           calls.push('github')
@@ -698,7 +696,6 @@ projects:
           assert.equal(context.now, now)
           assert.equal(context.http, sharedHttp)
           assert.equal(context.github, sharedGithub)
-          assert.equal(context.previous?.projectrank, 1)
           assert.equal(project.homepage, 'https://github.com/example/composed')
           calls.push('npm')
           return { ...project, npm_monthly_downloads: 15 }
@@ -770,98 +767,6 @@ test('a fatal provider error stops workers from starting more projects', async (
   assert.deepEqual(await readdir(root), ['projects.yaml'])
 })
 
-test('download-source fact uses registered capabilities, current/previous IDs and previous ledger', async (t) => {
-  const source = (id: string, monthlyDownloads = true): DefinitionContract => ({
-    id,
-    monthlyDownloads,
-    fields: () => ({ [`${id}_id`]: z.string().optional() }),
-    presentation: {
-      displayOrder: 1,
-      label: id,
-      showWhen: 'id',
-      select: (project) => {
-        const value = (project as Project & Record<string, unknown>)[`${id}_id`]
-        return {
-          id: typeof value === 'string' ? value : undefined,
-          metrics: []
-        }
-      },
-      href: () => undefined
-    }
-  })
-  const alpha = source('alpha')
-  const beta = source('beta')
-  const observer = source('observer', false)
-  for (const [current, previous, expected] of [
-    [{ alpha_id: 'a' }, {}, 'alpha'],
-    [{}, { alpha_id: 'old' }, 'alpha'],
-    [{ alpha_id: 'a' }, { alpha_id: 'old' }, 'alpha'],
-    [{ alpha_id: 'a' }, { beta_id: 'old' }, undefined],
-    [
-      { alpha_id: 'a' },
-      { metadata: { monthly_download_sources: { beta: 7 } } },
-      undefined
-    ],
-    [{}, { metadata: { monthly_download_sources: { beta: 7 } } }, 'beta'],
-    [{}, {}, undefined]
-  ] as const) {
-    const root = await workspace(t)
-    await writeFile(
-      path.join(root, 'projects.yaml'),
-      JSON.stringify({
-        projects: [{ name: 'one', observer_id: 'collect', ...current }]
-      })
-    )
-    await mkdir(path.join(root, 'history'))
-    await writeFile(
-      path.join(root, 'history/2026-12-02_projects.csv'),
-      writeHistory([{ name: 'one', ...previous } as Project])
-    )
-    let called = false
-    await run({
-      workspace: root,
-      now,
-      registry: [alpha, beta, observer],
-      // Picks need not carry monthlyDownloads; facts come from the registry.
-      providers: [
-        {
-          id: observer.id,
-          presentation: observer.presentation,
-          enrich: async (project, context) => {
-            called = true
-            assert.equal(context.singleDownloadSource, expected)
-            return project
-          }
-        }
-      ]
-    })
-    assert.ok(called)
-  }
-  const root = await workspace(t)
-  await writeFile(
-    path.join(root, 'projects.yaml'),
-    JSON.stringify({
-      projects: [{ name: 'only', alpha_id: 'only' }]
-    })
-  )
-  let called = false
-  await run({
-    workspace: root,
-    now,
-    registry: [
-      {
-        ...alpha,
-        enrich: async (project, context) => {
-          called = true
-          assert.equal(context.singleDownloadSource, 'alpha')
-          return project
-        }
-      }
-    ]
-  })
-  assert.ok(called)
-})
-
 test('a recovered registry 429 publishes fresh metrics, not values from history', async (t) => {
   const root = await workspace(t)
   await writeFile(
@@ -875,10 +780,9 @@ test('a recovered registry 429 publishes fresh metrics, not values from history'
   )
   let calls = 0
   const http = new HttpClient({
-    rateLimitBudgetMs: 10_000,
     fetch: async () =>
       ++calls === 1
-        ? new Response(null, { status: 429, headers: { 'retry-after': '1' } })
+        ? new Response(null, { status: 429, headers: { 'retry-after': '0' } })
         : Response.json({ downloads: 23 })
   })
   const result = await run({
@@ -905,7 +809,6 @@ test('a recovered registry 429 publishes fresh metrics, not values from history'
     projects.find((project) => project.name === 'visible')?.monthly_downloads,
     23
   )
-  assert.ok(projects.every((project) => !project.metadata?.stale_fields))
   assert.equal(result.project_count, 1)
   assert.equal(calls, 3)
 })
@@ -919,7 +822,6 @@ test('an exhausted registry 429 preserves outputs and names the project and prov
   await writeFile(path.join(root, 'README.md'), 'Published README\n')
   await writeFile(path.join(root, 'latest-changes.md'), 'Published changes\n')
   const http = new HttpClient({
-    rateLimitBudgetMs: 5_000,
     fetch: async () =>
       new Response(null, {
         status: 429,
@@ -947,7 +849,7 @@ test('an exhausted registry 429 preserves outputs and names the project and prov
       assert.ok(error instanceof Error)
       assert.match(error.message, /"(visible|excluded)" via cargo/)
       assert.match(error.message, /crates\.io/)
-      assert.ok(error.cause instanceof RateLimitError)
+      assert.match(String(error.cause), /HTTP 429/)
       return true
     }
   )

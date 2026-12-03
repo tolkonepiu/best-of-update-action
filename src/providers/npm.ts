@@ -2,7 +2,6 @@ import { z } from 'zod'
 import type { HttpClient } from '../http.ts'
 import type { Project } from '../model.ts'
 import { copyProject, mergeMetadata, monthly } from '../metadata.ts'
-import { packageId } from './ids.ts'
 import type { ProviderDefinition } from './types.ts'
 import {
   metric,
@@ -75,8 +74,8 @@ const downloadsSchema = z.object({ downloads: metric })
 
 async function enrich(project: Project, http: HttpClient): Promise<Project> {
   const id = nonEmptyStringSchema.parse(project.npm_id)
-  if (!/^(?:@[^/]+\/)?[^/@]+$/.test(id)) throw new Error('Invalid npm ID')
-  packageId(id, true)
+  if (!/^(?:@[\w~-][\w.~-]*\/)?[\w~-][\w.~-]*$/.test(id))
+    throw new Error('Invalid npm ID')
   const encoded = encodeURIComponent(id)
   const p = copyProject(project)
   p.npm_url ||= `https://www.npmjs.com/package/${encoded}`

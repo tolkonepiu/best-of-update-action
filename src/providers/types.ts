@@ -11,16 +11,7 @@ export interface ProviderContext {
   http: HttpClient
   warn?: (message: string) => void
   signal?: AbortSignal
-  previous?: Project
-  singleDownloadSource?: string
-  github: {
-    enrich(
-      project: Project,
-      now: Date,
-      previous?: Project,
-      allowLegacyAggregate?: boolean
-    ): Promise<Project>
-  }
+  github: { enrich(project: Project, now: Date): Promise<Project> }
 }
 
 export type PresentationMetric =

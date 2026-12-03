@@ -178,42 +178,17 @@ export async function run(options: RunOptions): Promise<RunResult> {
     runAbortController.signal
   )
   const projects = document.projects.filter((project) => !project.ignore)
-  const previousByName = new Map(
-    previous.map((project) => [project.name, project])
-  )
   const queue = new PQueue({ concurrency: 4 })
   const enriched = await Promise.all(
     projects.map((input) =>
       queue.add(
         async () => {
           let project = input
-          const before = previousByName.get(project.name)
-          const sources = new Set(
-            registry
-              .filter(
-                (definition) =>
-                  definition.monthlyDownloads &&
-                  (definition.presentation.select(project).id ||
-                    (before && definition.presentation.select(before).id))
-              )
-              .map((definition) => definition.id)
-          )
-          for (const source of Object.keys(
-            before?.metadata?.monthly_download_sources ?? {}
-          )) {
-            sources.add(source)
-          }
-          const projectContext = {
-            ...context,
-            previous: before,
-            singleDownloadSource:
-              sources.size === 1 ? sources.values().next().value : undefined
-          }
           for (const provider of providers) {
             context.signal?.throwIfAborted()
             if (provider.enrich && provider.presentation.select(project).id) {
               try {
-                project = await provider.enrich(project, projectContext)
+                project = await provider.enrich(project, context)
               } catch (error) {
                 const reason =
                   error instanceof Error

@@ -2,14 +2,9 @@ import { Octokit } from '@octokit/rest'
 import { retry } from '@octokit/plugin-retry'
 import { throttling } from '@octokit/plugin-throttling'
 import { z } from 'zod'
-import { responseDiagnostics, schemaDiagnostics } from '../diagnostics.ts'
+import { schemaDiagnostics } from '../diagnostics.ts'
 import { validUrl } from '../escape.ts'
-import {
-  boundedFetch,
-  DEFAULT_RATE_LIMIT_BUDGET_MS,
-  type Dependencies
-} from '../http.ts'
-import { retryWait, systemClock } from '../http-rate-limit.ts'
+import { boundedFetch, type Dependencies } from '../http.ts'
 import type { Project, ProjectMetadata, ReleaseDownloads } from '../model.ts'
 import {
   copyProject,
@@ -24,14 +19,11 @@ import {
   contributorsSchema,
   contributorsOverflowSchema,
   coreGraphqlSchema,
-  errorStatusSchema,
-  graphqlExceptionSchema,
   graphqlSchema,
   hasResourceFault,
   licenseSchema,
   normalizeGraphql,
   restReleasesSchema,
-  restAssetsSchema,
   repositoryNotFoundSchema,
   repositoryBlockedSchema,
   type RepositoryDto
@@ -80,13 +72,7 @@ export const githubDefinition: ProviderDefinition<
   id: 'github',
   monthlyDownloads: true,
   fields: githubFields,
-  enrich: (project, ctx) =>
-    ctx.github.enrich(
-      project,
-      ctx.now,
-      ctx.previous,
-      ctx.singleDownloadSource === 'github'
-    ),
+  enrich: (project, ctx) => ctx.github.enrich(project, ctx.now),
   presentation: {
     displayOrder: 0,
     label: 'GitHub',
@@ -123,18 +109,7 @@ export const githubDefinition: ProviderDefinition<
   }
 }
 
-const Client = Octokit.plugin(
-  (client) => {
-    // Observe decoded success bodies before SDK GraphQL handling (including malformed null).
-    client.hook.after('request', (response, options) => {
-      ;(options.request.inspectResponse as (raw: unknown) => void)(
-        response.data
-      )
-    })
-  },
-  retry,
-  throttling
-)
+const Client = Octokit.plugin(retry, throttling)
 const query = `query($owner:String!,$repo:String!,$since:GitTimestamp!){
   repository(owner:$owner,name:$repo){
     name nameWithOwner description homepageUrl createdAt pushedAt isArchived
@@ -164,6 +139,10 @@ const coreQuery = `query($owner:String!,$repo:String!){
   }
 }`
 
+// Rate-limit waits beyond this are not worth holding a scheduled job for.
+const MAX_RATE_LIMIT_RETRIES = 2
+const MAX_RATE_LIMIT_WAIT_SECONDS = 300
+
 class GraphQLResourceError extends Error {}
 class GitHubNotFoundError extends Error {}
 type GitHubBlockReason = NonNullable<ProjectMetadata['github_block_reason']>
@@ -186,16 +165,23 @@ class GitHubRequestError extends Error {
   }
 }
 class GitHubServerError extends GitHubRequestError {}
+
+// SDK errors carry the HTTP response when GitHub actually answered.
+const requestErrorSchema = z.object({
+  status: z.number().optional(),
+  response: z
+    .object({
+      status: z.number(),
+      data: z.unknown(),
+      headers: z.record(z.string(), z.unknown()).optional()
+    })
+    .optional()
+})
+
 interface ApiResponse<T> {
   data: T
   link?: string
-  status: number
 }
-type LimitWait = (
-  after: number,
-  count: number,
-  kind: string
-) => Promise<boolean>
 
 function repositoryParameters(id: string): { owner: string; repo: string } {
   if (!githubIdSchema.safeParse(id).success)
@@ -204,48 +190,27 @@ function repositoryParameters(id: string): { owner: string; repo: string } {
   return { owner, repo }
 }
 
-function paginationPage(
+function linkPage(
   link: string | undefined,
-  relation: 'next' | 'last',
-  current = 0
+  relation: 'next' | 'last'
 ): number | undefined {
-  if (!link) return undefined
-  const matches = [...link.matchAll(/<([^>]+)>;\s*rel="([^"]+)"/g)].filter(
-    (match) => match[2] === relation
-  )
-  if (!matches.length) {
-    if (link.includes(`rel="${relation}"`))
-      throw new Error('Invalid GitHub pagination')
-    if (
-      relation === 'next' &&
-      (paginationPage(link, 'last') ?? current) > current
-    )
-      throw new Error('Invalid GitHub pagination: missing next page')
-    return undefined
-  }
-  if (matches.length !== 1) throw new Error('Invalid GitHub pagination')
-  const url = new URL(matches[0][1])
-  const rawPage = url.searchParams.get('page')
-  const page = Number(rawPage)
-  if (
-    url.origin !== 'https://api.github.com' ||
-    url.username ||
-    url.password ||
-    !rawPage ||
-    !/^\d+$/.test(rawPage) ||
-    !Number.isSafeInteger(page) ||
-    page <= current
-  )
+  const match = link?.match(new RegExp(`<([^>]+)>;\\s*rel="${relation}"`))
+  if (!match) return undefined
+  const page = Number(new URL(match[1]).searchParams.get('page'))
+  if (!Number.isSafeInteger(page) || page < 1)
     throw new Error('Invalid GitHub pagination')
   return page
 }
 
-function noQuota(response: Response | undefined): boolean {
-  return (
-    !!response &&
-    !response.headers.has('retry-after') &&
-    response.headers.get('x-ratelimit-remaining') !== '0'
-  )
+// A per_page=1 listing exposes its total as the number of the last page.
+function listCount(response: ApiResponse<unknown[]>): number {
+  return linkPage(response.link, 'last') ?? response.data.length
+}
+
+function checkGraphql(raw: unknown): void {
+  if (repositoryNotFoundSchema.safeParse(raw).success)
+    throw new GitHubNotFoundError()
+  if (hasResourceFault(raw)) throw new GraphQLResourceError()
 }
 
 export class GitHubProvider {
@@ -257,46 +222,54 @@ export class GitHubProvider {
   constructor(token: string, dependencies: Dependencies = {}) {
     this.token = token
     this.dependencies = dependencies
+    const onLimit =
+      (kind: string) =>
+      (
+        after: number,
+        options: { method: string; url: string },
+        _client: unknown,
+        count: number
+      ) => {
+        if (
+          count >= MAX_RATE_LIMIT_RETRIES ||
+          after > MAX_RATE_LIMIT_WAIT_SECONDS
+        )
+          return false
+        dependencies.warn?.(
+          `GitHub ${kind} rate limit on ${options.method} ${options.url}; retrying in ${after}s`
+        )
+        return true
+      }
     this.client = new Client({
       auth: token || undefined,
-      request: { timeout: dependencies.timeoutMs ?? 15_000 },
-      // SDK Bottleneck sleeps cannot be cancelled; SDK chooses retries, our request closure waits.
+      request: { fetch: boundedFetch(dependencies) },
+      // 429 is handled by throttling, which honors GitHub's reset headers.
       retry: {
-        retries: dependencies.retries ?? 9,
-        retryAfterBaseValue: 0,
+        retries: dependencies.retries ?? 3,
         doNotRetry: [400, 401, 403, 404, 410, 422, 429, 451]
       },
       throttle: {
+        // Throttling limiters are process-wide and keyed by this ID.
         id: crypto.randomUUID(),
-        retryAfterBaseValue: 0,
-        onRateLimit: (after, options, _client, count) =>
-          (options.request.limitWait as LimitWait)(after, count, 'primary'),
-        onSecondaryRateLimit: (after, options, _client, count) =>
-          (options.request.limitWait as LimitWait)(after, count, 'secondary')
+        onRateLimit: onLimit('primary'),
+        onSecondaryRateLimit: onLimit('secondary')
       },
       log: { debug() {}, info() {}, warn() {}, error() {} }
     })
   }
 
-  async enrich(
-    project: Project,
-    now: Date,
-    previous?: Project,
-    allowLegacyAggregate = false
-  ): Promise<Project> {
+  async enrich(project: Project, now: Date): Promise<Project> {
     const id = project.github_id
     if (!id) return project
     if (!this.token) throw new Error('GitHub metadata requires a token')
-    this.dependencies.signal?.throwIfAborted()
     const key = id.toLowerCase()
     let pending = this.cache.get(key)
     if (!pending) {
       pending = this.collect(id, now)
       this.cache.set(key, pending)
     }
-    let repository: RepositoryDto
     try {
-      repository = await pending
+      return this.merge(project, await pending, now)
     } catch (error) {
       if (
         !(error instanceof GitHubNotFoundError) &&
@@ -315,44 +288,6 @@ export class GitHubProvider {
       )
       return unavailable
     }
-    const result = this.merge(project, repository, now)
-    if (result.metadata?.github_release_downloads_incomplete && previous) {
-      const source = previous.metadata?.monthly_download_sources?.github
-      if (source !== undefined) monthly(result, 'github', source)
-      else if (
-        project.monthly_downloads === undefined &&
-        previous.monthly_downloads !== undefined
-      ) {
-        if (
-          !allowLegacyAggregate ||
-          Object.keys(previous.metadata?.monthly_download_sources ?? {}).some(
-            (key) => key !== 'github'
-          )
-        )
-          throw new Error(
-            `Incomplete GitHub downloads for ${project.name}: previous multi-source aggregate has no GitHub contribution`
-          )
-        monthly(result, 'github', previous.monthly_downloads)
-      } else return result
-      if (
-        project.github_release_downloads === undefined &&
-        previous.github_release_downloads !== undefined
-      )
-        result.github_release_downloads = previous.github_release_downloads
-      result.metadata.stale_fields = [
-        ...new Set([
-          ...(result.metadata.stale_fields ?? []),
-          'monthly_downloads',
-          'github_release_downloads'
-        ])
-      ]
-      result.metadata.stale_reason =
-        'Incomplete GitHub release assets; retained previous GitHub contribution'
-      this.dependencies.warn?.(
-        `Incomplete GitHub assets for ${project.name}; retaining previous GitHub download contribution`
-      )
-    }
-    return result
   }
 
   private async request<T>(
@@ -360,215 +295,49 @@ export class GitHubProvider {
     route: string,
     parameters: Record<string, unknown>,
     schema: z.ZodType<T>,
-    context = 'metadata',
-    proof?: { signal: AbortSignal; deadline: number }
+    context = 'metadata'
   ): Promise<ApiResponse<T>> {
-    const clock = this.dependencies.clock ?? systemClock
-    const controller = new AbortController()
-    const signal = AbortSignal.any([
-      controller.signal,
-      ...(this.dependencies.signal ? [this.dependencies.signal] : []),
-      ...(proof ? [proof.signal] : [])
-    ])
-    const deadline =
-      proof?.deadline ??
-      clock.now() +
-        (this.dependencies.rateLimitBudgetMs ?? DEFAULT_RATE_LIMIT_BUDGET_MS)
-    let attempts = 0
-    let response: Response | undefined
-    let decoded: { raw: unknown } | undefined
-    let kind = 'unknown'
-    let rateRetry = false
-    let retryAt: number | undefined
-    const diagnostics = () =>
-      `operation=${route} (${context}), ${response ? `${responseDiagnostics(response)}, ` : ''}type=${kind}, attempts=${attempts}`
-    const failure = (reason: string, cause?: unknown) =>
-      new GitHubRequestError(
-        response?.status,
-        `GitHub metadata request failed for ${id}${response ? ` (HTTP ${response.status})` : ''}: ${reason}${retryAt !== undefined ? `; retry at ${new Date(retryAt).toISOString()}` : ''}; ${diagnostics()}`,
-        cause === undefined ? undefined : { cause }
-      )
-    const wait = async (ms: number) => {
-      signal.throwIfAborted()
-      retryAt = clock.now() + ms
-      if (!Number.isFinite(ms) || retryAt >= deadline) {
-        const error = failure(
-          'server retry time exceeds remaining rate-limit wait budget'
-        )
-        controller.abort(error)
-        throw error
-      }
-      await clock.sleep(ms, signal)
-      signal.throwIfAborted()
-    }
-    const limitWait: LimitWait = async (after, count, type) => {
-      kind = type
-      if (proof || signal.aborted) return false
-      retryAt =
-        clock.now() +
-        Math.max(after * 1000, response ? (retryWait(response, clock) ?? 0) : 0)
-      if (count >= Math.min(this.dependencies.retries ?? 2, 2)) {
-        controller.abort(failure('rate-limit retries exhausted'))
-        return false
-      }
-      try {
-        const ms = retryAt - clock.now()
-        this.dependencies.warn?.(
-          `GitHub metadata retry for ${id} (HTTP ${response?.status}); retry at ${new Date(retryAt).toISOString()}; ${diagnostics()}`
-        )
-        await wait(ms)
-        rateRetry = true
-        return true
-      } catch {
-        return false
-      }
-    }
-    const requestFetch = boundedFetch(this.dependencies)
-    const fetch: typeof globalThis.fetch = async (input, init) => {
-      signal.throwIfAborted()
-      if (attempts && !rateRetry) await wait(attempts ** 2 * 1000)
-      rateRetry = false
-      response = undefined
-      decoded = undefined
-      kind = 'unknown'
-      attempts++
-      response = await requestFetch(input, { ...init, signal })
-      return response
-    }
-    const timer = setTimeout(
-      () => {
-        retryAt ??= deadline
-        controller.abort(failure('rate-limit wait budget exhausted'))
-      },
-      Math.max(0, deadline - clock.now())
-    )
-    let abort!: () => void
-    const cancelled = new Promise<never>((_resolve, reject) => {
-      abort = () => reject(signal.reason)
-      signal.addEventListener('abort', abort, { once: true })
-      if (signal.aborted) abort()
-    })
+    const signal = this.dependencies.signal
+    signal?.throwIfAborted()
+    let response
     try {
-      let result
-      try {
-        signal.throwIfAborted()
-        result = await Promise.race([
-          this.client.request(route, {
-            ...parameters,
-            request: {
-              signal,
-              fetch,
-              limitWait,
-              inspectResponse: (raw: unknown) => {
-                decoded = { raw }
-              },
-              ...(proof ? { retries: 0 } : {})
-            }
-          }),
-          cancelled
-        ])
-      } catch (error) {
-        if (signal.aborted) throw signal.reason
-        const status = errorStatusSchema.safeParse(error).data?.status
-        if (
-          response?.status === 403 &&
-          context === 'contributor' &&
-          noQuota(response) &&
-          contributorsOverflowSchema.safeParse(error).success
-        ) {
-          this.dependencies.warn?.(
-            `GitHub contributor count unavailable for ${id}: contributor list too large`
-          )
-          return { data: schema.parse([]), status: 403 }
-        }
-        const blocked = repositoryBlockedSchema.safeParse(error)
-        if (response?.status === 451 && noQuota(response) && blocked.success) {
-          if (proof)
-            throw new GitHubBlockedError(
-              blocked.data.response.data.block.reason
-            )
-          if (route === 'POST /graphql') {
-            await this.request(
-              id,
-              'GET /repos/{owner}/{repo}',
-              repositoryParameters(id),
-              z.unknown(),
-              'blocked proof',
-              { signal, deadline }
-            )
-            throw failure('repository block was not independently confirmed')
-          }
-        }
-        const exception = graphqlExceptionSchema.safeParse(error)
-        if (
-          route === 'POST /graphql' &&
-          response?.status === 200 &&
-          exception.success
-        ) {
-          if (
-            repositoryNotFoundSchema.safeParse(exception.data.response.data)
-              .success
-          )
-            throw new GitHubNotFoundError()
-          if (hasResourceFault(exception.data.response.data))
-            throw new GraphQLResourceError()
-        }
-        if (response?.status === 200 && decoded) {
-          const parsed = schema.safeParse(decoded.raw)
-          if (!parsed.success)
-            throw new Error(
-              `Invalid GitHub ${context} response for ${id} (HTTP 200); ${schemaDiagnostics(decoded.raw, parsed.error, true)}; ${diagnostics()}`
-            )
-        }
-        if (
-          !proof &&
-          response &&
-          response.status >= 500 &&
-          status === response.status
-        )
-          throw new GitHubServerError(
-            status,
-            failure('server retries exhausted').message
-          )
-        if (status === 429 && response)
-          retryAt = clock.now() + (retryWait(response, clock) ?? 0)
-        throw failure(
-          status === 403
-            ? 'forbidden'
-            : status === 429
-              ? 'rate limit not identified by SDK throttling; no safe retry scheduled'
-              : status === 200
-                ? 'SDK response handling failed'
-                : 'network/SDK failure',
-          error
-        )
-      }
-      const raw: unknown = result.data
-      if (route === 'POST /graphql' && result.status === 200) {
-        if (repositoryNotFoundSchema.safeParse(raw).success)
-          throw new GitHubNotFoundError()
-        if (hasResourceFault(raw)) throw new GraphQLResourceError()
-      }
-      const parsed = schema.safeParse(
-        result.status === 204 && context === 'contributor' ? [] : raw
+      response = await this.client.request(route, {
+        ...parameters,
+        request: { signal }
+      })
+    } catch (error) {
+      signal?.throwIfAborted()
+      const failure = requestErrorSchema.safeParse(error).data
+      if (route === 'POST /graphql' && failure?.response?.status === 200)
+        checkGraphql(failure.response.data)
+      const blocked = repositoryBlockedSchema.safeParse(error)
+      if (blocked.success)
+        throw new GitHubBlockedError(blocked.data.response.data.block.reason)
+      const status = failure?.status
+      const requestId = failure?.response?.headers?.['x-github-request-id']
+      const message = `GitHub ${context} request failed for ${id}${status ? ` (HTTP ${status})` : ''}${typeof requestId === 'string' ? `; requestId=${requestId}` : ''}`
+      // Only an actual server response counts; transport failures are also reported as 500.
+      throw status !== undefined && status >= 500 && failure?.response
+        ? new GitHubServerError(status, message, { cause: error })
+        : new GitHubRequestError(status, message, { cause: error })
+    }
+    if (route === 'POST /graphql') checkGraphql(response.data)
+    const parsed = schema.safeParse(
+      response.status === 204 ? [] : response.data
+    )
+    if (!parsed.success)
+      throw new Error(
+        `Invalid GitHub ${context} response for ${id} (HTTP ${response.status}); ${schemaDiagnostics(parsed.error)}`
       )
-      if (!parsed.success)
-        throw new Error(
-          `Invalid GitHub ${context} response for ${id} (HTTP ${result.status}); ${schemaDiagnostics(raw, parsed.error, true)}; ${diagnostics()}`
-        )
-      const link = result.headers.link
-      if (link !== undefined && typeof link !== 'string')
-        throw new Error(`Invalid GitHub pagination for ${id}`)
-      return { data: parsed.data, link, status: result.status }
-    } finally {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', abort)
+    const link = response.headers.link
+    return {
+      data: parsed.data,
+      link: typeof link === 'string' ? link : undefined
     }
   }
 
   private async collect(id: string, now: Date): Promise<RepositoryDto> {
-    const [owner, repo] = id.split('/')
-    const parameters = { owner, repo }
+    const parameters = repositoryParameters(id)
     const since = new Date(now.getTime() - 90 * 86_400_000).toISOString()
     let result: RepositoryDto
     try {
@@ -594,47 +363,17 @@ export class GitHubProvider {
       result = await this.collectReduced(id, parameters, since)
     }
     const canonical = repositoryParameters(result.nameWithOwner ?? id)
+    const { releases } = result
     if (
-      result.releases.hasNextPage ||
-      (result.releases.totalCount !== undefined &&
-        result.releases.nodes &&
-        result.releases.totalCount > result.releases.nodes.length) ||
-      result.releases.nodes?.some(
+      releases.hasNextPage ||
+      (releases.totalCount ?? 0) > (releases.nodes?.length ?? 0) ||
+      releases.nodes?.some(
         (release) => release?.releaseAssets?.pageInfo?.hasNextPage
       )
-    ) {
-      result.releases = await this.collectReleases(id, canonical)
-    }
-    try {
-      const evidence = (
-        await this.request(
-          id,
-          'GET /repos/{owner}/{repo}/license',
-          canonical,
-          licenseSchema,
-          'license'
-        )
-      ).data.html_url
-      if (validUrl(evidence)) result.licenseUrl = evidence
-    } catch (error) {
-      if (!(error instanceof GitHubRequestError) || error.status !== 404)
-        throw error
-    }
-    const contributors = await this.request(
-      id,
-      'GET /repos/{owner}/{repo}/contributors',
-      { ...canonical, per_page: 1, anon: 'true' },
-      contributorsSchema,
-      'contributor'
     )
-    if (contributors.status !== 403) {
-      const last = paginationPage(contributors.link, 'last')
-      if (
-        last !== undefined ||
-        paginationPage(contributors.link, 'next', 1) === undefined
-      )
-        result.contributors = last ?? contributors.data.length
-    }
+      result.releases = await this.collectReleases(id, canonical)
+    result.licenseUrl = await this.collectLicenseUrl(id, canonical)
+    result.contributors = await this.collectContributors(id, canonical)
     return result
   }
 
@@ -658,13 +397,26 @@ export class GitHubProvider {
       typeof graphqlSchema
     >['data']['repository']['defaultBranchRef'] = null
     if (r.defaultBranchRef?.target) {
-      const all = await this.collectCommits(id, canonical)
-      const recent = await this.collectCommits(id, { ...canonical, since })
+      const commits = 'GET /repos/{owner}/{repo}/commits'
+      const all = await this.request(
+        id,
+        commits,
+        { ...canonical, per_page: 1 },
+        commitsSchema,
+        'commits'
+      )
+      const recent = await this.request(
+        id,
+        commits,
+        { ...canonical, per_page: 1, since },
+        commitsSchema,
+        'commits'
+      )
       defaultBranchRef = {
         target: {
           committedDate: r.defaultBranchRef.target.committedDate,
-          history: { totalCount: all.total },
-          recent: { totalCount: recent.total }
+          history: { totalCount: listCount(all) },
+          recent: { totalCount: listCount(recent) }
         }
       }
     }
@@ -683,6 +435,7 @@ export class GitHubProvider {
     })
   }
 
+  // Release listings embed their assets, so each page costs one request.
   private async collectReleases(
     id: string,
     parameters: Record<string, unknown>
@@ -696,62 +449,76 @@ export class GitHubProvider {
         restReleasesSchema,
         'releases'
       )
-      for (const release of response.data) {
-        if (!release) {
-          nodes.push(null)
-          continue
-        }
-        const assets: { downloadCount: number | null | undefined }[] = []
-        for (let assetPage: number | undefined = 1; assetPage !== undefined;) {
-          const response = await this.request(
-            id,
-            'GET /repos/{owner}/{repo}/releases/{release_id}/assets',
-            {
-              ...parameters,
-              release_id: release.id,
-              per_page: 100,
-              page: assetPage
-            },
-            restAssetsSchema,
-            'release assets'
-          )
-          for (const asset of response.data)
-            assets.push({ downloadCount: asset?.download_count })
-          assetPage = paginationPage(response.link, 'next', assetPage)
-        }
-        nodes.push({
-          publishedAt: release.published_at,
-          tagName: release.tag_name,
-          isDraft: release.draft,
-          isPrerelease: release.prerelease,
-          releaseAssets: { nodes: assets, pageInfo: { hasNextPage: false } }
-        })
-      }
-      page = paginationPage(response.link, 'next', page)
+      for (const release of response.data)
+        nodes.push(
+          release && {
+            publishedAt: release.published_at,
+            tagName: release.tag_name,
+            isDraft: release.draft,
+            isPrerelease: release.prerelease,
+            releaseAssets: release.assets && {
+              nodes: release.assets.map(
+                (asset) => asset && { downloadCount: asset.download_count }
+              ),
+              pageInfo: { hasNextPage: false }
+            }
+          }
+        )
+      const next = linkPage(response.link, 'next')
+      if (next !== undefined && next <= page)
+        throw new Error(`Invalid GitHub pagination for ${id}`)
+      page = next
     }
     return { nodes, hasNextPage: false, totalCount: nodes.length }
   }
 
-  private async collectCommits(
+  private async collectLicenseUrl(
     id: string,
     parameters: Record<string, unknown>
-  ) {
-    const response = await this.request(
-      id,
-      'GET /repos/{owner}/{repo}/commits',
-      { ...parameters, per_page: 1 },
-      commitsSchema,
-      'commits'
-    )
-    const last = paginationPage(response.link, 'last')
-    if (
-      last === undefined &&
-      paginationPage(response.link, 'next', 1) !== undefined
-    )
-      throw new Error(`Unknown GitHub commit count for ${id}`)
-    return {
-      total: last ?? response.data.length,
-      date: response.data[0]?.commit?.committer?.date
+  ): Promise<string | undefined> {
+    try {
+      const { html_url } = (
+        await this.request(
+          id,
+          'GET /repos/{owner}/{repo}/license',
+          parameters,
+          licenseSchema,
+          'license'
+        )
+      ).data
+      return validUrl(html_url) ? html_url : undefined
+    } catch (error) {
+      if (error instanceof GitHubRequestError && error.status === 404)
+        return undefined
+      throw error
+    }
+  }
+
+  private async collectContributors(
+    id: string,
+    parameters: Record<string, unknown>
+  ): Promise<number | undefined> {
+    try {
+      return listCount(
+        await this.request(
+          id,
+          'GET /repos/{owner}/{repo}/contributors',
+          { ...parameters, per_page: 1, anon: 'true' },
+          contributorsSchema,
+          'contributor'
+        )
+      )
+    } catch (error) {
+      if (
+        error instanceof GitHubRequestError &&
+        contributorsOverflowSchema.safeParse(error.cause).success
+      ) {
+        this.dependencies.warn?.(
+          `GitHub contributor count unavailable for ${id}: contributor list too large`
+        )
+        return undefined
+      }
+      throw error
     }
   }
 
@@ -802,63 +569,48 @@ export class GitHubProvider {
           p.latest_stable_release_number = release.tagName.replace(/^v/, '')
       }
     }
-    const downloads = this.releaseDownloads(r, now)
+    const downloads = releaseDownloads(r, now)
     if (downloads.status === 'incomplete') {
-      metadata.github_release_downloads_incomplete = true
+      // Missing asset counts stay unknown rather than being reported as zero.
       this.dependencies.warn?.(
         `GitHub release asset count incomplete: ${p.github_id}`
       )
       return p
     }
-    delete metadata.github_release_downloads_incomplete
-    if (
-      metadata.stale_fields?.some((field) =>
-        ['monthly_downloads', 'github_release_downloads'].includes(field)
-      )
-    ) {
-      metadata.stale_fields = metadata.stale_fields.filter(
-        (field) =>
-          !['monthly_downloads', 'github_release_downloads'].includes(field)
-      )
-      if (!metadata.stale_fields.length) {
-        delete metadata.stale_fields
-        delete metadata.stale_reason
-      }
-    }
     p.github_release_downloads = downloads.total
     if (downloads.monthly !== undefined) monthly(p, 'github', downloads.monthly)
     return p
   }
+}
 
-  private releaseDownloads(r: RepositoryDto, now: Date): ReleaseDownloads {
-    const { nodes, hasNextPage, totalCount } = r.releases
+function releaseDownloads(r: RepositoryDto, now: Date): ReleaseDownloads {
+  const { nodes, hasNextPage, totalCount } = r.releases
+  if (
+    !nodes ||
+    hasNextPage !== false ||
+    (totalCount !== undefined && totalCount > nodes.length)
+  )
+    return { status: 'incomplete' }
+  let total = 0
+  let first: string | undefined
+  for (const release of nodes) {
     if (
-      !nodes ||
-      hasNextPage !== false ||
-      (totalCount !== undefined && totalCount > nodes.length)
+      !release ||
+      !release.releaseAssets?.nodes ||
+      release.releaseAssets.pageInfo?.hasNextPage !== false
     )
       return { status: 'incomplete' }
-    let total = 0
-    let first: string | undefined
-    for (const release of nodes) {
-      if (
-        !release ||
-        !release.releaseAssets?.nodes ||
-        release.releaseAssets.pageInfo?.hasNextPage !== false
-      )
-        return { status: 'incomplete' }
-      if (release.publishedAt && (!first || release.publishedAt < first))
-        first = release.publishedAt
-      for (const asset of release.releaseAssets.nodes) {
-        if (asset?.downloadCount == null) return { status: 'incomplete' }
-        total += asset.downloadCount
-      }
+    if (release.publishedAt && (!first || release.publishedAt < first))
+      first = release.publishedAt
+    for (const asset of release.releaseAssets.nodes) {
+      if (asset?.downloadCount == null) return { status: 'incomplete' }
+      total += asset.downloadCount
     }
-    const months = monthsForRate(first, now)
-    return {
-      status: 'complete',
-      total,
-      ...(months ? { monthly: Math.floor(total / months) } : {})
-    }
+  }
+  const months = monthsForRate(first, now)
+  return {
+    status: 'complete',
+    total,
+    ...(months ? { monthly: Math.floor(total / months) } : {})
   }
 }
