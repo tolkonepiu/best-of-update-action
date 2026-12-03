@@ -20,7 +20,7 @@ async function buffer(
   signal?: AbortSignal
 ): Promise<Response> {
   const reader = response.body?.getReader()
-  const chunks: Uint8Array[] = []
+  const chunks: Uint8Array<ArrayBuffer>[] = []
   const abort = () => {
     void reader?.cancel(signal?.reason).catch(() => {})
   }

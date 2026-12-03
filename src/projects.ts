@@ -1,10 +1,11 @@
 import semver from 'semver'
+import { defaultConfig } from './config.ts'
 import {
   isPermissiveLicense,
   licenseAllowed,
   normalizeLicense
 } from './licenses.ts'
-import type { Config, Project } from './model.ts'
+import type { Config, DownloadSource, Project } from './model.ts'
 
 export function monthsSince(value: string, now: Date): number {
   const date = new Date(value)
@@ -15,55 +16,89 @@ export function monthsSince(value: string, now: Date): number {
   )
 }
 
-export function roundHalfEven(value: number): number {
-  const floor = Math.floor(value)
-  return value - floor === 0.5
-    ? floor + (floor % 2 === 0 ? 0 : 1)
-    : Math.round(value)
+function downloadSources(
+  project: Project
+): Partial<Record<DownloadSource, number>> {
+  const sources = { ...project.metadata?.monthly_download_sources }
+  for (const source of ['npm', 'pypi', 'cargo'] as const) {
+    const value = project[`${source}_monthly_downloads`]
+    if (value !== undefined) sources[source] ??= value
+  }
+  return sources
+}
+
+export function calculateProjectScore(
+  project: Project,
+  now = new Date(),
+  config: Config = defaultConfig
+): number {
+  if (project.resource) return 0
+  const log = (value = 0) => Math.log1p(value)
+  const sources = downloadSources(project)
+  const registry = Object.entries(sources).filter(
+    ([source]) => source !== 'github'
+  )
+  const tracked = Object.values(sources).reduce((sum, value) => sum + value, 0)
+  const untracked = Math.max(0, (project.monthly_downloads ?? 0) - tracked)
+  const registryKnown =
+    registry.length > 0 ||
+    untracked > 0 ||
+    (project.monthly_downloads !== undefined && sources.github === undefined)
+  const downloads = registry.reduce((sum, [, value]) => sum + value, untracked)
+  const popularity =
+    log(project.star_count) +
+    0.25 * log(project.fork_count) +
+    0.25 * log(project.watchers_count)
+  const adoption =
+    registryKnown || (project.dependent_project_count ?? 0) > 0
+      ? log(downloads + (project.dependent_project_count ?? 0))
+      : 0.5 * log(sources.github)
+  const maintenance = Math.min(
+    config.projectrank_maintenance_cap,
+    project.monorepo ? 1.5 : Infinity,
+    0.5 * log(project.recent_commit_count) +
+      0.25 * log(project.closed_issue_count)
+  )
+  const community = project.monorepo
+    ? 0
+    : Math.min(
+        config.projectrank_community_cap,
+        0.5 * log(project.contributor_count)
+      )
+  const recent = (value: string | undefined, months: number) =>
+    !!value &&
+    Date.parse(value) <= now.getTime() &&
+    monthsSince(value, now) < months
+  let bonuses = 0
+  if (project.homepage && project.homepage !== project.github_url) bonuses++
+  if (normalizeLicense(project.license).status === 'spdx')
+    bonuses += 1 + Number(isPermissiveLicense(project.license))
+  if ((project.release_count ?? 0) > 1) bonuses++
+  if (
+    project.latest_stable_release_number &&
+    /\d+\.\d+\.\d+/.test(project.latest_stable_release_number) &&
+    semver.coerce(project.latest_stable_release_number)
+  )
+    bonuses++
+  if (recent(project.latest_stable_release_published_at, 6)) bonuses++
+  if (recent(project.last_commit_pushed_at, 3)) bonuses++
+  if (project.created_at && monthsSince(project.created_at, now) >= 6) bonuses++
+  return (
+    0.645 *
+    (config.projectrank_popularity_weight * popularity +
+      config.projectrank_adoption_weight * adoption +
+      config.projectrank_maintenance_weight * maintenance +
+      config.projectrank_community_weight * community +
+      config.projectrank_quality_weight * bonuses)
+  )
 }
 
 export function calculateProjectRank(
   project: Project,
-  now = new Date()
+  now = new Date(),
+  config: Config = defaultConfig
 ): number {
-  if (project.resource) return 0
-  let score = 0
-  if (project.homepage && project.description) score++
-  if (project.github_url) score++
-  if (project.license) score += 1 + Number(isPermissiveLicense(project.license))
-  if ((project.release_count ?? 0) > 1) score++
-  if (
-    project.latest_stable_release_number &&
-    semver.valid(project.latest_stable_release_number) ===
-      project.latest_stable_release_number
-  )
-    score++
-  if (
-    project.latest_stable_release_published_at &&
-    monthsSince(project.latest_stable_release_published_at, now) < 6
-  )
-    score++
-  if (project.updated_at && monthsSince(project.updated_at, now) < 3) score++
-  if (project.created_at && monthsSince(project.created_at, now) >= 6) score++
-  const terms: [keyof Project, number, number, boolean][] = [
-    ['dependent_project_count', 1.5, 0, false],
-    ['star_count', 2, -1, true],
-    ['fork_count', 2, 0, false],
-    ['contributor_count', 2, -1, false],
-    ['commit_count', 2, -1, false],
-    ['watchers_count', 2, -1, true],
-    ['greasy_fork_fan_score', 2, -1, true],
-    ['closed_issue_count', 2, -1, true],
-    ['monthly_downloads', 2, -1, true],
-    ['recent_commit_count', 1.5, -1, true]
-  ]
-  for (const [key, divisor, offset, penalizeZero] of terms) {
-    const value = project[key]
-    if (typeof value === 'number' && value > 0)
-      score += roundHalfEven(Math.log(value) / divisor) + offset
-    else if (value === 0 && penalizeZero) score--
-  }
-  return Math.max(0, score)
+  return Math.round(calculateProjectScore(project, now, config))
 }
 
 const sums = [
@@ -152,6 +187,13 @@ export function prepareProjects(
       group.metadata?.github_unavailable
     )
       continue
+    const sources = downloadSources(child)
+    if (Object.keys(sources).length) {
+      const combined = downloadSources(group)
+      for (const source of Object.keys(sources) as DownloadSource[])
+        combined[source] = (combined[source] ?? 0) + sources[source]!
+      group.metadata = { ...group.metadata, monthly_download_sources: combined }
+    }
     for (const key of sums) {
       if (child[key] !== undefined) group[key] = (group[key] ?? 0) + child[key]
     }
@@ -169,6 +211,7 @@ export function prepareProjects(
   }
   for (const project of flat) {
     if (project.metadata?.github_unavailable) {
+      delete project.score
       delete project.projectrank
       delete project.projectrank_placing
       delete project.trending
@@ -176,36 +219,41 @@ export function prepareProjects(
       project.show = false
       continue
     }
+    const calculated = calculateProjectScore(project, now, config)
+    project.score = project.resource
+      ? 0
+      : Math.max(project.projectrank ?? 0, calculated)
     project.projectrank = project.resource
       ? 0
-      : Math.max(
-          project.projectrank ?? -Infinity,
-          calculateProjectRank(project, now)
-        )
+      : Math.max(project.projectrank ?? -Infinity, Math.round(calculated))
     project.show = eligible(project, config, now)
   }
   const categories = new Map<string, number[]>()
+  const all: number[] = []
   for (const project of flat) {
-    if (!project.resource && project.projectrank) {
+    if (!project.resource && project.score !== undefined) {
       const values = categories.get(project.category!) ?? []
-      values.push(project.projectrank)
+      values.push(project.score)
+      all.push(project.score)
       categories.set(project.category!, values)
     }
   }
   for (const values of categories.values()) values.sort((a, b) => a - b)
+  all.sort((a, b) => a - b)
   for (const project of flat) {
     delete project.projectrank_placing
-    if (project.resource || !project.projectrank) continue
-    const values = categories.get(project.category!)!
+    if (project.resource || project.score === undefined) continue
+    const category = categories.get(project.category!)!
+    const values = category.length >= 10 ? category : all
     project.projectrank_placing =
-      project.projectrank >= percentile(values, 0.9)
+      project.score >= percentile(values, 0.9)
         ? 1
-        : project.projectrank >= percentile(values, 0.6)
+        : project.score >= percentile(values, 0.6)
           ? 2
           : 3
   }
-  const primary = config.sort_by
-  const secondary = primary === 'star_count' ? 'projectrank' : 'star_count'
+  const primary = config.sort_by === 'projectrank' ? 'score' : 'star_count'
+  const secondary = primary === 'star_count' ? 'score' : 'star_count'
   return flat.sort(
     (a, b) =>
       Number(!!b.resource) - Number(!!a.resource) ||

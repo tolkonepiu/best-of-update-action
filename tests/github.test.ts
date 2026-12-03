@@ -74,6 +74,14 @@ function fixture(
         query: string
         variables: { owner: string; repo: string; since?: string }
       }
+      assert.match(
+        body.query,
+        /packageJson:object\(expression:"HEAD:package\.json"\)\{__typename\}/
+      )
+      assert.match(
+        body.query,
+        /pyprojectToml:object\(expression:"HEAD:pyproject\.toml"\)\{__typename\}/
+      )
       assert.doesNotMatch(body.query, /history|releaseAssets/)
       assert.equal(body.variables.since, undefined)
       return Response.json({
@@ -293,6 +301,10 @@ test('selected remote numeric, dates, nested objects and arrays stay strict', as
     { licenseInfo: { spdxId: {} } },
     { description: {} },
     { homepageUrl: {} },
+    { packageJson: {} },
+    { packageJson: { __typename: 1 } },
+    { pyprojectToml: 'secret-body' },
+    { pyprojectToml: { __typename: 'secret-body' } },
     { defaultBranchRef: { target: {} } },
     { defaultBranchRef: { target: { history: { totalCount: 1 } } } }
   ])
@@ -346,6 +358,220 @@ test('empty releases prove a real zero', async () => {
   assert.equal(result.monthly_downloads, undefined)
   assert.equal(result.release_count, 0)
   assert.equal(calls.length, 5)
+})
+
+function release(
+  publishedAt: string | null,
+  counts: number[],
+  extra: Record<string, unknown> = {}
+) {
+  return {
+    published_at: publishedAt,
+    draft: false,
+    prerelease: false,
+    assets: counts.map((download_count) => ({ download_count })),
+    ...extra
+  }
+}
+
+test('release downloads average only published non-draft assets in the last six calendar months', async () => {
+  const nodes = [
+    release('2026-06-02T23:59:59Z', [6000]),
+    release('2026-06-03T00:00:00Z', [60]),
+    release('2026-09-03T00:00:00Z', [60]),
+    release('2026-11-03T00:00:00Z', [60], { prerelease: true }),
+    release('2026-10-03T00:00:00Z', [600], { draft: true }),
+    release('2026-12-03T00:00:01Z', [600]),
+    release(null, [600])
+  ]
+  const result = await provider({
+    fetch: fixture({
+      repo: repository({ releases: { totalCount: nodes.length } }),
+      releases: nodes
+    })
+  }).enrich(project, now)
+  assert.equal(result.github_release_downloads, 7980)
+  assert.equal(result.monthly_downloads, 30)
+  assert.equal(result.metadata?.monthly_download_sources?.github, 30)
+})
+
+test('six-month cutoff clamps month-end to February and includes only exact window boundaries', async () => {
+  const monthEnd = new Date('2026-08-31T00:00:00Z')
+  const nodes = [
+    release('2026-02-27T23:59:59.999Z', [600]),
+    release('2026-02-28T00:00:00Z', [60]),
+    release('2026-08-31T00:00:00Z', [60]),
+    release('2026-08-31T00:00:00.001Z', [600])
+  ]
+  const repo = repository({
+    defaultBranchRef: null,
+    releases: { totalCount: nodes.length }
+  })
+  const result = await provider({
+    fetch: fixture({
+      repo,
+      releases: nodes
+    })
+  }).enrich(project, monthEnd)
+  assert.equal(result.github_release_downloads, 1320)
+  assert.equal(result.monthly_downloads, 20)
+  assert.equal(result.metadata?.monthly_download_sources?.github, 20)
+})
+
+test('monthly release downloads distinguish no assets from zero and use the oldest qualifying release', async () => {
+  for (const [nodes, expected] of [
+    [[], undefined],
+    [[release('2026-11-03', [])], undefined],
+    [[release('2026-05-03', [600])], undefined],
+    [[release('2026-11-03', [0])], 0],
+    [[release('2026-12-03', [60])], 60],
+    [[release('2026-11-03', [120]), release('2026-09-03', [])], 40]
+  ] as const) {
+    const source = provider({
+      fetch: fixture({
+        repo: repository({
+          releases: { totalCount: nodes.length }
+        }),
+        releases: nodes
+      })
+    })
+    const result = await source.enrich(project, now)
+    assert.equal(result.monthly_downloads, expected)
+    assert.equal(result.metadata?.monthly_download_sources?.github, expected)
+    assert.equal((await source.enrich(result, now)).monthly_downloads, expected)
+  }
+})
+
+test('unknown monthly downloads remove stale GitHub contributions without mutating other sources or manual totals', async () => {
+  for (const incomplete of [false, true]) {
+    const source = provider({
+      fetch: fixture({
+        repo: repository({
+          releases: { totalCount: 1 }
+        }),
+        releases: [incomplete ? null : release('2026-01-03', [600])]
+      })
+    })
+    const input: Project = {
+      ...project,
+      monthly_downloads: 130,
+      metadata: { monthly_download_sources: { github: 30, npm: 80 } }
+    }
+    const before = structuredClone(input)
+    const result = await source.enrich(input, now)
+    assert.equal(result.monthly_downloads, 100)
+    assert.deepEqual(result.metadata?.monthly_download_sources, { npm: 80 })
+    assert.equal((await source.enrich(result, now)).monthly_downloads, 100)
+    assert.deepEqual(input, before)
+    const githubOnly = await source.enrich(
+      {
+        ...project,
+        monthly_downloads: 30,
+        metadata: { monthly_download_sources: { github: 30 } }
+      },
+      now
+    )
+    assert.equal(githubOnly.monthly_downloads, undefined)
+    assert.equal(
+      githubOnly.metadata?.monthly_download_sources?.github,
+      undefined
+    )
+  }
+})
+
+test('unknown GitHub rate removes a stale zero while retaining another provider known zero', async () => {
+  const source = provider({
+    fetch: fixture({
+      repo: repository({
+        releases: { totalCount: 0 }
+      })
+    })
+  })
+  for (const withNpm of [false, true]) {
+    const input: Project = {
+      ...project,
+      monthly_downloads: 0,
+      metadata: {
+        monthly_download_sources: withNpm
+          ? { github: 0, npm: 0 }
+          : { github: 0 }
+      }
+    }
+    const before = structuredClone(input)
+    const result = await source.enrich(input, now)
+    assert.equal(result.monthly_downloads, withNpm ? 0 : undefined)
+    assert.deepEqual(
+      result.metadata?.monthly_download_sources,
+      withNpm ? { npm: 0 } : {}
+    )
+    assert.deepEqual(await source.enrich(result, now), result)
+    assert.deepEqual(input, before)
+  }
+})
+
+test('root registry manifest warnings use cached existence but each project own registry IDs', async () => {
+  const calls: string[] = []
+  const warnings: string[] = []
+  const source = provider({
+    warn: (message) => warnings.push(message),
+    fetch: fixture({
+      calls,
+      repo: repository({
+        packageJson: { __typename: 'Blob' },
+        pyprojectToml: { __typename: 'Blob' }
+      })
+    })
+  })
+  await source.enrich(
+    { ...project, npm_id: 'secret-npm', pypi_id: 'secret-pypi' },
+    now
+  )
+  warnings.length = 0
+  const count = calls.length
+  await source.enrich({ ...project, github_id: 'OWNER/REPO' }, now)
+  assert.equal(calls.length, count)
+  assert.equal(warnings.length, 2)
+  assert.match(warnings[0], /OWNER\/REPO.*package\.json.*npm_id/)
+  assert.match(warnings[1], /OWNER\/REPO.*pyproject\.toml.*pypi_id/)
+  assert.doesNotMatch(
+    warnings.join('\n'),
+    /private-token|secret-npm|secret-pypi/
+  )
+  warnings.length = 0
+  await source.enrich({ ...project, npm_id: 'secret-npm' }, now)
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /pypi_id/)
+  warnings.length = 0
+  await source.enrich({ ...project, pypi_id: 'secret-pypi' }, now)
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /npm_id/)
+})
+
+test('missing root manifests and omitted optional existence fields do not warn; malformed supplied fields fail closed', async () => {
+  for (const fields of [{}, { packageJson: null, pyprojectToml: null }]) {
+    const warnings: string[] = []
+    await provider({
+      warn: (message) => warnings.push(message),
+      fetch: fixture({ repo: repository(fields) })
+    }).enrich(project, now)
+    assert.ok(!warnings.some((message) => /npm_id|pypi_id/.test(message)))
+  }
+  for (const fields of [
+    { packageJson: {} },
+    { packageJson: { __typename: 'secret-content' } },
+    { pyprojectToml: false }
+  ]) {
+    await assert.rejects(
+      provider({
+        fetch: fixture({ repo: repository(fields) })
+      }).enrich(project, now),
+      (error) => {
+        assert.match(String(error), /Invalid GitHub/)
+        assert.doesNotMatch(String(error), /secret-content|private-token/)
+        return true
+      }
+    )
+  }
 })
 
 test('GraphQL release totals retain completeness evidence while REST can observe newer releases', async () => {
@@ -761,7 +987,7 @@ test('more than 100 releases are paged from the canonical route using embedded a
     const result = await provider({ fetch }).enrich(project, now)
     assert.equal(result.release_count, 101)
     assert.equal(result.github_release_downloads, 202)
-    assert.equal(result.monthly_downloads, 16)
+    assert.equal(result.monthly_downloads, 66)
     assert.deepEqual(
       calls.filter((call) => call.includes('/releases')),
       [

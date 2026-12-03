@@ -41,6 +41,24 @@ test('CSV roundtrip preserves all flat rows, exact identities and metadata JSON'
   )
 })
 
+test('CSV stores scores with one decimal without rounding the in-memory sort key', () => {
+  const projects: Project[] = [
+    { name: 'fractional', projectrank: 15, score: 15.149, monorepo: true },
+    { name: 'integer', projectrank: 12, score: 12, monorepo: false }
+  ]
+  const csv = writeHistory(projects)
+  assert.match(csv, /15\.1/)
+  assert.match(csv, /12\.0/)
+  assert.equal(projects[0]!.score, 15.149)
+  assert.deepEqual(parseHistory(csv), [
+    { ...projects[0], score: 15.1 },
+    projects[1]
+  ])
+  assert.equal(writeHistory(parseHistory(csv)), csv)
+  for (const value of ['-1', 'Infinity', 'not-number'])
+    assert.throws(() => parseHistory(`name,score\ninvalid,${value}\n`))
+})
+
 test('history preserves pandas timestamps, unknown metrics and arbitrary CSV columns', () => {
   const timestamp = '2026-03-09 07:46:05+00:00'
   const projects = parseHistory(

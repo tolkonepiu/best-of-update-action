@@ -1,6 +1,6 @@
 {
   "name": "best-of-update-action",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "description": "Generate best-of lists and history in a single TypeScript GitHub Action",
   "private": true,
   "type": "module",

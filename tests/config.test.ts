@@ -9,7 +9,7 @@ import {
 } from '../src/schemas/project.ts'
 
 test('legacy defaults, render options and explicit zero/null are preserved', () => {
-  assert.equal(defaultConfig.min_projectrank, 10)
+  assert.equal(defaultConfig.min_projectrank, 12)
   assert.equal(defaultConfig.min_stars, 100)
   assert.equal(defaultConfig.require_license, true)
   assert.equal(defaultConfig.allowed_licenses.length, 14)
@@ -30,6 +30,38 @@ projects: []
   assert.equal(parsed.configuration.projects_history_folder, null)
   assert.equal(parsed.configuration.markdown_header_file, 'header.md')
   assert.deepEqual(parsed.categories, [{ category: 'others', title: 'Others' }])
+})
+
+test('ranking weights and caps accept finite nonnegative numbers and default independently', () => {
+  const defaults = {
+    projectrank_popularity_weight: 2,
+    projectrank_adoption_weight: 1,
+    projectrank_maintenance_weight: 1,
+    projectrank_community_weight: 1,
+    projectrank_quality_weight: 0.75,
+    projectrank_maintenance_cap: 3,
+    projectrank_community_cap: 2
+  } as const
+  for (const [key, value] of Object.entries(defaults)) {
+    assert.equal(defaultConfig[key as keyof typeof defaults], value)
+    for (const accepted of [0, 0.5, 10])
+      assert.equal(
+        parseDocument(`configuration: {${key}: ${accepted}}\nprojects: []`)
+          .configuration[key as keyof typeof defaults],
+        accepted
+      )
+    for (const rejected of ['-1', '.inf', '.nan', '"2"', 'null'])
+      assert.throws(() =>
+        parseDocument(`configuration: {${key}: ${rejected}}\nprojects: []`)
+      )
+  }
+  assert.equal(
+    parseDocument('projects: [{name: mono, monorepo: true, score: 1.25}]')
+      .projects[0].monorepo,
+    true
+  )
+  for (const field of ['monorepo: "true"', 'score: -1', 'score: "1"'])
+    assert.throws(() => parseDocument(`projects: [{name: invalid, ${field}}]`))
 })
 
 test('homepage links and archived filtering are opt-in boolean options', () => {

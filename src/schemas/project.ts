@@ -106,6 +106,7 @@ function commonFields(dateSchema: z.ZodType<string>, mode: SchemaMode) {
     license_note: text,
     license_info: historyField(licenseInfoSchema.optional(), mode, 'json'),
     resource: flag,
+    monorepo: flag,
     group: flag,
     group_id: text,
     show: flag,
@@ -128,6 +129,7 @@ function commonFields(dateSchema: z.ZodType<string>, mode: SchemaMode) {
     latest_stable_release_published_at: date,
     latest_stable_release_number: text,
     projectrank: historyField(z.number().optional(), mode, 'number'),
+    score: count,
     projectrank_placing: count,
     trending: historyField(z.number().optional(), mode, 'number'),
     new_addition: flag,
@@ -164,11 +166,19 @@ export type ProjectShape<D extends ProviderDefinitions> = {
   [K in keyof CombinedShape<D>]: CombinedShape<D>[K]
 }
 
+// Infer core fields separately to keep generic provider unions tractable.
 export type ProjectFor<D extends ProviderDefinitions> = z.infer<
-  z.ZodObject<ProjectShape<D>>
-> & {
-  projects?: ProjectFor<D>[]
-}
+  z.ZodObject<ReturnType<typeof commonFields>>
+> &
+  z.infer<
+    z.ZodObject<
+      ProviderShape<KnownDefinitions<D>> & {
+        metadata: ReturnType<typeof metadataField<KnownDefinitions<D>>>
+      }
+    >
+  > & {
+    projects?: ProjectFor<D>[]
+  }
 
 // Field factories own their CSV representations; YAML stays strict.
 export function projectFields(

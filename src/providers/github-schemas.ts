@@ -16,6 +16,9 @@ const releaseSchema = z.object({
     .nullish()
 })
 const countConnection = z.object({ totalCount: integer })
+const repositoryObject = z
+  .object({ __typename: z.enum(['Blob', 'Tree', 'Commit', 'Tag']) })
+  .nullish()
 const repositorySchema = z.object({
   name: z.string().nullish(),
   nameWithOwner: z.string().nullish(),
@@ -24,6 +27,8 @@ const repositorySchema = z.object({
   createdAt: timestamp,
   pushedAt: timestamp.nullish(),
   isArchived: z.boolean().optional(),
+  packageJson: repositoryObject,
+  pyprojectToml: repositoryObject,
   licenseInfo: z.object({ spdxId: z.string().nullable() }).nullable(),
   stargazers: countConnection,
   forks: countConnection,
@@ -116,6 +121,8 @@ export interface RepositoryDto {
   createdAt: string
   pushedAt?: string | null
   archived?: boolean
+  hasPackageJson?: boolean
+  hasPyprojectToml?: boolean
   license?: string | null
   licenseUrl?: string
   stars: number
@@ -145,6 +152,14 @@ export function normalizeGraphql(
     createdAt: r.createdAt,
     pushedAt: r.pushedAt,
     archived: r.isArchived,
+    hasPackageJson:
+      r.packageJson === undefined
+        ? undefined
+        : r.packageJson?.__typename === 'Blob',
+    hasPyprojectToml:
+      r.pyprojectToml === undefined
+        ? undefined
+        : r.pyprojectToml?.__typename === 'Blob',
     license: r.licenseInfo?.spdxId,
     stars: r.stargazers.totalCount,
     forks: r.forks.totalCount,
