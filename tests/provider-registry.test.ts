@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { z } from 'zod'
@@ -199,7 +200,7 @@ test('registry flows through runner YAML, factories, previous history, CSV and b
   t.mock.method(globalThis, 'fetch', async () => {
     throw new Error('Registry integration must not make HTTP requests')
   })
-  const root = await mkdtemp('/tmp/opencode/best-of-registry-')
+  const root = await mkdtemp(path.join(tmpdir(), 'best-of-registry-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   await writeFile(path.join(root, 'projects.yaml'), fixture)
   await mkdir(path.join(root, 'history'))
