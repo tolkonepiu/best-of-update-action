@@ -9,7 +9,8 @@ import {
 import {
   nonEmptyStringSchema,
   nonNegativeNumberSchema,
-  yamlDateSchema
+  yamlDateSchema,
+  historyField
 } from './scalars.ts'
 
 export {
@@ -75,23 +76,38 @@ function createProjectMetadataSchema<D extends ProviderDefinitions>(
 export const projectMetadataSchema =
   createProjectMetadataSchema(providerDefinitions)
 
-function commonFields(dateSchema: z.ZodType<string>) {
+function metadataField<D extends ProviderDefinitions>(
+  registry: D,
+  mode: SchemaMode
+) {
+  return historyField(
+    createProjectMetadataSchema(registry).optional(),
+    mode,
+    'json'
+  )
+}
+
+function commonFields(dateSchema: z.ZodType<string>, mode: SchemaMode) {
   const text = nonEmptyStringSchema.optional()
-  const count = nonNegativeNumberSchema.optional()
+  const count = historyField(nonNegativeNumberSchema.optional(), mode, 'number')
   const date = dateSchema.optional()
-  const flag = z.boolean().optional()
+  const flag = historyField(z.boolean().optional(), mode, 'boolean')
   return {
     name: nonEmptyStringSchema,
     description: text,
     category: text,
-    labels: z.array(nonEmptyStringSchema).optional(),
+    labels: historyField(
+      z.array(nonEmptyStringSchema).optional(),
+      mode,
+      'labels'
+    ),
     homepage: text,
     docs_url: text,
     license: text,
     license_url: text,
     license_scope: text,
     license_note: text,
-    license_info: licenseInfoSchema.optional(),
+    license_info: historyField(licenseInfoSchema.optional(), mode, 'json'),
     resource: flag,
     group: flag,
     group_id: text,
@@ -114,9 +130,9 @@ function commonFields(dateSchema: z.ZodType<string>) {
     release_count: count,
     latest_stable_release_published_at: date,
     latest_stable_release_number: text,
-    projectrank: z.number().optional(),
+    projectrank: historyField(z.number().optional(), mode, 'number'),
     projectrank_placing: count,
-    trending: z.number().optional(),
+    trending: historyField(z.number().optional(), mode, 'number'),
     new_addition: flag,
     archived: flag,
     disabled: flag,
@@ -144,9 +160,7 @@ type CombinedShape<D extends ProviderDefinitions> = ReturnType<
   typeof commonFields
 > &
   ProviderShape<KnownDefinitions<D>> & {
-    metadata: z.ZodOptional<
-      ReturnType<typeof createProjectMetadataSchema<KnownDefinitions<D>>>
-    >
+    metadata: ReturnType<typeof metadataField<KnownDefinitions<D>>>
   }
 
 export type ProjectShape<D extends ProviderDefinitions> = {
@@ -159,7 +173,7 @@ export type ProjectFor<D extends ProviderDefinitions> = z.infer<
   projects?: ProjectFor<D>[]
 }
 
-// History supplies its pandas-compatible timestamp schema after decoding CSV values.
+// Field factories own their CSV representations; YAML stays strict.
 export function projectFields(
   date: z.ZodType<string>
 ): ProjectShape<typeof providerDefinitions>
@@ -173,7 +187,7 @@ export function projectFields(
   registry: ProviderDefinitions = providerDefinitions,
   mode: SchemaMode = 'input'
 ): z.ZodRawShape {
-  const common = commonFields(date)
+  const common = commonFields(date, mode)
   const providers = collectProviderFields(registry, date, mode)
   for (const key of Object.keys(providers)) {
     if (Object.hasOwn(common, key) || key === 'metadata' || key === 'projects')
@@ -182,7 +196,7 @@ export function projectFields(
   return {
     ...common,
     ...providers,
-    metadata: createProjectMetadataSchema(registry).optional()
+    metadata: metadataField(registry, mode)
   }
 }
 
@@ -199,20 +213,36 @@ export function createProjectSchemas<const D extends ProviderDefinitions>(
     ...shape,
     projects: z.lazy(() => projects).optional()
   }) as unknown as z.ZodType<ProjectFor<D>>
-  // Ignored records are removed before any metadata validation, including nested groups.
+  // Keep only ignored group identities for propagation; their metadata is never validated.
   const projects: z.ZodType<ProjectFor<D>[]> = z
     .array(z.union([z.looseObject({ ignore: z.literal(true) }), project]))
     .transform((items) =>
-      items.filter(
-        (item): item is ProjectFor<D> =>
-          !('ignore' in item) || item.ignore !== true
-      )
+      items.flatMap((item) => {
+        if (!('ignore' in item) || item.ignore !== true)
+          return [item as ProjectFor<D>]
+        if (
+          'group' in item &&
+          item.group === true &&
+          'group_id' in item &&
+          typeof item.group_id === 'string'
+        )
+          return [
+            {
+              name:
+                'name' in item && typeof item.name === 'string'
+                  ? item.name
+                  : '',
+              group: true,
+              group_id: item.group_id,
+              ignore: true
+            } as unknown as ProjectFor<D>
+          ]
+        return []
+      })
     )
   return { fields, project, projects }
 }
 
-export const projectShape = projectFields(yamlDateSchema)
 const defaultSchemas = createProjectSchemas(providerDefinitions)
 export const projectFieldsSchema = defaultSchemas.fields
 export const projectSchema = defaultSchemas.project
-export const projectListSchema = defaultSchemas.projects

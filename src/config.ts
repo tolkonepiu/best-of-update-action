@@ -62,8 +62,16 @@ export function parseDocument(
   const names = new Set<string>()
   const groups = new Set<string>()
   const all: Project[] = []
-  function collect(items: Project[]): void {
-    for (const project of items) {
+  function collect(items: Project[], parentGroup?: string): void {
+    for (const { projects: children, ...project } of items) {
+      const groupId = project.group_id ?? parentGroup
+      if (groupId !== undefined) project.group_id = groupId.toLowerCase()
+      project.category ??= 'others'
+      if (project.ignore) {
+        all.push(project)
+        if (project.group && project.group_id) groups.add(project.group_id)
+        continue
+      }
       if (names.has(project.name))
         throw new Error(`Duplicate project name: ${project.name}`)
       names.add(project.name)
@@ -71,17 +79,18 @@ export function parseDocument(
       if (project.group) {
         if (!project.group_id)
           throw new Error(`Group ${project.name} requires group_id`)
-        const id = project.group_id.toLowerCase()
+        const id = project.group_id
         if (groups.has(id))
           throw new Error(`Duplicate group ID: ${project.group_id}`)
         groups.add(id)
       }
-      collect(project.projects ?? [])
+      collect(children ?? [], project.group ? project.group_id : parentGroup)
     }
   }
   collect(projects)
   for (const project of all) {
-    if (project.group_id && !groups.has(project.group_id.toLowerCase()))
+    if (project.ignore) continue
+    if (project.group_id && !groups.has(project.group_id))
       throw new Error(`Missing group: ${project.group_id}`)
     if (
       project.category &&
@@ -93,5 +102,27 @@ export function parseDocument(
         throw new Error(`Unknown label: ${label}`)
     }
   }
+  const ignoredCategories = new Set(
+    categories
+      .filter((category) => category.ignore)
+      .map((category) => category.category)
+  )
+  const ignoredGroups = new Set(
+    all
+      .filter(
+        (project) =>
+          project.group &&
+          (project.ignore || ignoredCategories.has(project.category!))
+      )
+      .map((project) => project.group_id)
+  )
+  for (const project of all) {
+    if (
+      ignoredCategories.has(project.category!) ||
+      (project.group_id && ignoredGroups.has(project.group_id))
+    )
+      project.ignore = true
+  }
+  document.projects = all
   return document
 }

@@ -81,6 +81,26 @@ test('history retains unknown columns named after inherited object properties', 
   )
 })
 
+test('CSV representation belongs to fields, never to ID spellings or unknown column suffixes', () => {
+  const projects = parseHistory(
+    'name,npm_id,greasy_fork_id,legacy_count,legacy_enabled,description\n001,0002,003,0004,False,NaN\n'
+  )
+  assert.deepEqual(projects, [
+    {
+      name: '001',
+      npm_id: '0002',
+      greasy_fork_id: '003',
+      legacy_count: '0004',
+      legacy_enabled: 'False',
+      description: 'NaN'
+    }
+  ])
+  assert.equal(
+    writeHistory(parseHistory(writeHistory(projects))),
+    writeHistory(projects)
+  )
+})
+
 test('history rejects malformed normalized records and impossible license-info variants', () => {
   const invalidRecords = [
     'name,show\nBroken,maybe\n',

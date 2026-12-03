@@ -14,11 +14,13 @@ import { getChanges, parseHistory, writeHistory } from './history.ts'
 import type { Project } from './model.ts'
 import { prepareProjects, visibleProjects } from './projects.ts'
 import {
-  createMetadataProviders,
-  providerDefinitions,
-  type MetadataProvider
+  createProviderContext,
+  providerDefinitions
 } from './providers/index.ts'
-import type { ProviderDefinitions } from './providers/types.ts'
+import type {
+  DefinitionContract,
+  ProviderDefinitions
+} from './providers/types.ts'
 import { renderChanges, renderList } from './render.ts'
 
 export interface RunOptions {
@@ -27,7 +29,10 @@ export interface RunOptions {
   token?: string
   now?: Date
   warn?: (message: string) => void
-  providers?: readonly MetadataProvider[]
+  providers?: readonly Pick<
+    DefinitionContract,
+    'id' | 'enrich' | 'presentation'
+  >[]
   registry?: ProviderDefinitions
 }
 
@@ -168,43 +173,13 @@ export async function run(options: RunOptions): Promise<RunResult> {
     headerFile ? readFile(headerFile, 'utf8') : Promise.resolve(''),
     footerFile ? readFile(footerFile, 'utf8') : Promise.resolve('')
   ])
-  const providers =
-    options.providers ??
-    createMetadataProviders(
-      options.token ?? '',
-      { warn: options.warn },
-      registry
-    )
-  const ignoredCategories = new Set(
-    document.categories
-      .filter((category) => category.ignore)
-      .map((category) => category.category)
+  const providers = options.providers ?? registry
+  const context = createProviderContext(
+    options.token ?? '',
+    { warn: options.warn },
+    now
   )
-  const flat: Project[] = []
-  function collect(items: Project[], parentGroup?: string): void {
-    for (const { projects: children, ...project } of items) {
-      project.group_id ??= parentGroup
-      flat.push(project)
-      collect(children ?? [], project.group ? project.group_id : parentGroup)
-    }
-  }
-  collect(document.projects)
-  const ignoredGroups = new Set(
-    flat
-      .filter(
-        (project) =>
-          project.group &&
-          (project.ignore ||
-            ignoredCategories.has(project.category ?? 'others'))
-      )
-      .map((project) => project.group_id?.toLowerCase())
-  )
-  const projects = flat.filter(
-    (project) =>
-      !project.ignore &&
-      !ignoredCategories.has(project.category ?? 'others') &&
-      !ignoredGroups.has(project.group_id?.toLowerCase())
-  )
+  const projects = document.projects.filter((project) => !project.ignore)
   const enriched = new Array<Project>(projects.length)
   const previousByName = new Map(
     previous.map((project) => [project.name, project])
@@ -219,9 +194,12 @@ export async function run(options: RunOptions): Promise<RunResult> {
         let project = projects[index]
         for (const provider of providers) {
           if (failed) return
-          if (provider.supports(project)) {
+          if (provider.enrich && provider.presentation.select(project).id) {
             try {
-              project = await provider.enrich(project, now)
+              project = await provider.enrich(project, {
+                ...context,
+                previous: previousByName.get(project.name)
+              })
             } catch (error) {
               failed = true
               const reason =

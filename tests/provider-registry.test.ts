@@ -9,30 +9,31 @@ import { parseHistory, writeHistory } from '../src/history.ts'
 import { copyProject, monthly } from '../src/metadata.ts'
 import type { DownloadSource, Project } from '../src/model.ts'
 import {
-  createMetadataProviders,
+  createProviderContext,
   providerDefinitions
 } from '../src/providers/index.ts'
-import type {
-  MetadataProvider,
-  ProviderDefinition
-} from '../src/providers/types.ts'
+import type { ProviderDefinition } from '../src/providers/types.ts'
 import { createDownloadSourceSchema } from '../src/providers/registry.ts'
 import {
   createProjectSchemas,
   type ProjectFor
 } from '../src/schemas/project.ts'
-import { nonEmptyStringSchema } from '../src/schemas/scalars.ts'
+import { historyField, nonEmptyStringSchema } from '../src/schemas/scalars.ts'
 import { renderList } from '../src/render.ts'
 import { run } from '../src/runner.ts'
 
-function dummyFields(date: z.ZodType<string>) {
+function dummyFields(date: z.ZodType<string>, mode: 'input' | 'history') {
   return {
     dummy_id: nonEmptyStringSchema.optional(),
     dummy_channel: z.enum(['alpha', 'beta']).optional(),
-    demo_signal: z.number().optional(),
-    demo_enabled: z.boolean().optional(),
-    demo_config: z.array(z.string()).optional(),
-    demo_options: z.strictObject({ retries: z.number() }).optional(),
+    demo_signal: historyField(z.number().optional(), mode, 'number'),
+    demo_enabled: historyField(z.boolean().optional(), mode, 'boolean'),
+    demo_config: historyField(z.array(z.string()).optional(), mode, 'json'),
+    demo_options: historyField(
+      z.strictObject({ retries: z.number() }).optional(),
+      mode,
+      'json'
+    ),
     demo_date: date.optional()
   }
 }
@@ -55,23 +56,19 @@ const dummyDefinition: ProviderDefinition<
   id: 'dummy',
   monthlyDownloads: true,
   fields: dummyFields,
-  create: (): MetadataProvider<DummyProject, 'dummy'> => ({
-    id: 'dummy',
-    supports: (project) => !!project.dummy_id,
-    enrich: async (project) => {
-      const copy = copyProject(project)
-      const runs = z
-        .number()
-        .int()
-        .nonnegative()
-        .parse(copy.metadata?.demo_runs ?? 0)
-      copy.metadata = { ...copy.metadata, demo_runs: runs + 1 }
-      copy.demo_signal = 42
-      copy.demo_enabled = true
-      monthly(copy, 'dummy', 7)
-      return copy
-    }
-  }),
+  enrich: async (project) => {
+    const copy = copyProject(project)
+    const runs = z
+      .number()
+      .int()
+      .nonnegative()
+      .parse(copy.metadata?.demo_runs ?? 0)
+    copy.metadata = { ...copy.metadata, demo_runs: runs + 1 }
+    copy.demo_signal = 42
+    copy.demo_enabled = true
+    monthly(copy, 'dummy', 7)
+    return copy
+  },
   presentation: {
     displayOrder: 90,
     label: 'Dummy',
@@ -143,8 +140,10 @@ test('one additional definition registers strict YAML fields and exact inferred 
   void wrong
   for (const text of [
     fixture.replace('demo_signal: 3', 'demo_signal: nope'),
+    fixture.replace('demo_signal: 3', 'demo_signal: "3"'),
     fixture.replace('dummy_channel: alpha', 'dummy_channel: invalid'),
     fixture.replace('demo_enabled: false', 'demo_enabled: nope'),
+    fixture.replace('demo_enabled: false', 'demo_enabled: "false"'),
     fixture.replace('[one, two]', '[one, 2]'),
     fixture.replace('{retries: 2}', '{retries: nope}'),
     fixture.replace("'2026-12-01'", "'yesterday'"),
@@ -160,9 +159,10 @@ test('one additional definition registers strict YAML fields and exact inferred 
 test('registered fake collector, monthly replacement, typed CSV and Markdown need no other wiring', async () => {
   const document = parseDocument(fixture, registry)
   let project: DummyProject = document.projects[0]
-  for (const provider of createMetadataProviders('', {}, registry)) {
-    if (provider.supports(project))
-      project = await provider.enrich(project, now)
+  const context = createProviderContext('', {}, now)
+  for (const provider of registry) {
+    if (provider.enrich && provider.presentation.select(project).id)
+      project = await provider.enrich(project, context)
   }
   assert.equal(project.demo_signal, 42)
   assert.equal(project.demo_enabled, true)

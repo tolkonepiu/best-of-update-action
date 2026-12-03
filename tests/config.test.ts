@@ -32,7 +32,7 @@ projects: []
   assert.deepEqual(parsed.categories, [{ category: 'others', title: 'Others' }])
 })
 
-test('group lookup is case-insensitive without rewriting IDs or project names', () => {
+test('group IDs normalize once without rewriting package IDs or project names', () => {
   const parsed = parseDocument(`
 projects:
   - name: Demo
@@ -42,8 +42,8 @@ projects:
     group_id: MYGROUP
     npm_id: "@scope/package"
 `)
-  assert.equal(parsed.projects[0].group_id, 'MyGroup')
-  assert.equal(parsed.projects[1].group_id, 'MYGROUP')
+  assert.equal(parsed.projects[0].group_id, 'mygroup')
+  assert.equal(parsed.projects[1].group_id, 'mygroup')
   assert.equal(parsed.projects[0].name, 'Demo')
   assert.equal(parsed.projects[1].name, 'demo')
   assert.equal(parsed.projects[1].npm_id, '@scope/package')
@@ -53,6 +53,70 @@ projects:
         'projects: [{name: a, group: true, group_id: Group}, {name: b, group: true, group_id: GROUP}]'
       ),
     /Duplicate group ID/
+  )
+})
+
+test('parse boundary flattens nested groups, inherits IDs and defaults categories without changing input', () => {
+  const text = `
+projects:
+  - name: Group
+    group: true
+    group_id: MyGroup
+    projects:
+      - name: Child
+        github_id: Owner/Repo
+        pypi_id: Foo__BAR
+        projects:
+          - name: Grandchild
+      - name: Other group
+        group: true
+        group_id: OtherGroup
+        projects:
+          - name: Other child
+`
+  const parsed = parseDocument(text)
+  assert.deepEqual(
+    parsed.projects.map((p) => [p.name, p.group_id, p.category]),
+    [
+      ['Group', 'mygroup', 'others'],
+      ['Child', 'mygroup', 'others'],
+      ['Grandchild', 'mygroup', 'others'],
+      ['Other group', 'othergroup', 'others'],
+      ['Other child', 'othergroup', 'others']
+    ]
+  )
+  assert.ok(parsed.projects.every((p) => !p.projects))
+  assert.equal(parsed.projects[1].github_id, 'Owner/Repo')
+  assert.equal(parsed.projects[1].pypi_id, 'Foo__BAR')
+  assert.ok(text.includes('group_id: MyGroup'))
+})
+
+test('ignored groups and categories propagate once while unavailable groups do not ignore healthy children', () => {
+  const parsed = parseDocument(`
+categories: [{category: omitted, title: Omitted, ignore: true}]
+projects:
+  - group: true
+    group_id: Ignored
+    ignore: true
+    star_count: invalid
+  - name: Ignored child
+    group_id: IGNORED
+  - name: Category group
+    group: true
+    group_id: Category
+    category: omitted
+    projects: [{name: Category child}]
+  - name: Unavailable group
+    group: true
+    group_id: Unavailable
+    metadata: {github_unavailable: not_found}
+    projects: [{name: Healthy child}]
+`)
+  for (const name of ['Ignored child', 'Category group', 'Category child'])
+    assert.equal(parsed.projects.find((p) => p.name === name)?.ignore, true)
+  assert.equal(
+    parsed.projects.find((p) => p.name === 'Healthy child')?.ignore,
+    undefined
   )
 })
 

@@ -3,7 +3,8 @@ import { createHook } from 'node:async_hooks'
 import test from 'node:test'
 import { z } from 'zod'
 import { HttpClient, RateLimitError, type Clock } from '../src/http.ts'
-import { PyPIProvider } from '../src/providers/pypi.ts'
+import { pypiDefinition } from '../src/providers/pypi.ts'
+import { createProviderContext } from '../src/providers/index.ts'
 
 class VirtualClock implements Clock {
   time = Date.parse('2026-12-03T00:00:00Z')
@@ -416,20 +417,21 @@ test('HTTP has no implicit PyPI Stats pacing', async () => {
 test('direct PyPI provider configures one-second Stats pacing', async () => {
   const clock = new VirtualClock()
   const starts: number[] = []
-  const provider = new PyPIProvider(
-    new HttpClient({
-      clock,
-      fetch: async (input) => {
-        if (new URL(String(input)).hostname === 'pypistats.org') {
-          starts.push(clock.now())
-          return Response.json({ data: { last_month: 20 } })
-        }
-        return Response.json({ info: {} })
+  const context = createProviderContext('', {
+    clock,
+    fetch: async (input) => {
+      if (new URL(String(input)).hostname === 'pypistats.org') {
+        starts.push(clock.now())
+        return Response.json({ data: { last_month: 20 } })
       }
-    })
+      return Response.json({ info: {} })
+    }
+  })
+  const first = await pypiDefinition.enrich!(
+    { name: 'a', pypi_id: 'a' },
+    context
   )
-  const first = await provider.enrich({ name: 'a', pypi_id: 'a' }, new Date())
-  const second = provider.enrich({ name: 'b', pypi_id: 'b' }, new Date())
+  const second = pypiDefinition.enrich!({ name: 'b', pypi_id: 'b' }, context)
   await flush()
   await clock.advance(999)
   assert.equal(starts.length, 1)

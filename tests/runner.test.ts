@@ -18,7 +18,11 @@ import { HttpClient, RateLimitError } from '../src/http.ts'
 import { z } from 'zod'
 import { setImmediate } from 'node:timers/promises'
 import type { Project } from '../src/model.ts'
-import type { MetadataProvider } from '../src/providers/index.ts'
+import { githubDefinition } from '../src/providers/github.ts'
+import { npmDefinition } from '../src/providers/npm.ts'
+import { pypiDefinition } from '../src/providers/pypi.ts'
+import { cargoDefinition } from '../src/providers/cargo.ts'
+import type { RunOptions } from '../src/runner.ts'
 
 const now = new Date('2026-12-03T12:00:00Z')
 const fixture = `
@@ -53,8 +57,8 @@ async function workspace(t: {
 
 function provider(
   enrich: (project: Project) => Promise<Project>
-): MetadataProvider {
-  return { id: 'github', supports: () => true, enrich }
+): NonNullable<RunOptions['providers']>[number] {
+  return { ...githubDefinition, enrich }
 }
 
 test('README retains filtered projects in collapsed sections while every changes file excludes them', async (t) => {
@@ -128,7 +132,7 @@ for (const [status, withHistory] of [
     }
     const calls: string[] = []
     let available = false
-    const providers: MetadataProvider[] = [
+    const providers: NonNullable<RunOptions['providers']>[number][] = [
       provider(async (project) => {
         if (project.name !== 'unavailable')
           return project.name === 'visible'
@@ -148,8 +152,7 @@ for (const [status, withHistory] of [
             }
       }),
       {
-        id: 'npm',
-        supports: (project) => !!project.npm_id,
+        ...npmDefinition,
         enrich: async (project) => {
           calls.push('npm')
           assert.equal(
@@ -667,31 +670,41 @@ projects:
 `
   )
   const calls: string[] = []
+  await mkdir(path.join(root, 'history'))
+  await writeFile(
+    path.join(root, 'history/2026-12-02_projects.csv'),
+    writeHistory([{ name: 'composed', projectrank: 1 }])
+  )
+  let sharedHttp: HttpClient | undefined
+  let sharedGithub: unknown
   await run({
     workspace: root,
     now,
     providers: [
       {
-        id: 'github',
-        supports: (project) => !!project.github_id,
-        enrich: async (project, date) => {
-          assert.equal(date, now)
+        ...githubDefinition,
+        enrich: async (project, context) => {
+          assert.equal(context.now, now)
+          assert.equal(context.previous?.name, 'composed')
+          sharedHttp = context.http
+          sharedGithub = context.github
           calls.push('github')
           return { ...project, homepage: 'https://github.com/example/composed' }
         }
       },
       {
-        id: 'pypi',
-        supports: (project) => !!project.pypi_id,
+        ...pypiDefinition,
         enrich: async () => {
           throw new Error('Unsupported provider must not run')
         }
       },
       {
-        id: 'npm',
-        supports: (project) => !!project.npm_id,
-        enrich: async (project, date) => {
-          assert.equal(date, now)
+        ...npmDefinition,
+        enrich: async (project, context) => {
+          assert.equal(context.now, now)
+          assert.equal(context.http, sharedHttp)
+          assert.equal(context.github, sharedGithub)
+          assert.equal(context.previous?.projectrank, 1)
           assert.equal(project.homepage, 'https://github.com/example/composed')
           calls.push('npm')
           return { ...project, npm_monthly_downloads: 15 }
@@ -710,7 +723,8 @@ test('a fatal provider error stops workers from starting more projects', async (
     path.join(root, 'projects.yaml'),
     `projects:\n${Array.from(
       { length: 8 },
-      (_, index) => `  - name: project-${index}\n`
+      (_, index) =>
+        `  - name: project-${index}\n    github_id: example/project-${index}\n`
     ).join('')}`
   )
   const calls: string[] = []
@@ -748,6 +762,10 @@ test('a fatal provider error stops workers from starting more projects', async (
 
 test('a recovered registry 429 publishes fresh metrics, not values from history', async (t) => {
   const root = await workspace(t)
+  await writeFile(
+    path.join(root, 'projects.yaml'),
+    fixture.replaceAll('    github_id:', '    npm_id:')
+  )
   await mkdir(path.join(root, 'history'))
   await writeFile(
     path.join(root, 'history/2026-12-02_projects.csv'),
@@ -766,8 +784,7 @@ test('a recovered registry 429 publishes fresh metrics, not values from history'
     now,
     providers: [
       {
-        id: 'npm',
-        supports: () => true,
+        ...npmDefinition,
         enrich: async (project) => {
           const metrics = await http.getJson(
             `https://api.npmjs.org/downloads/point/last-month/${project.name}`,
@@ -793,6 +810,10 @@ test('a recovered registry 429 publishes fresh metrics, not values from history'
 
 test('an exhausted registry 429 preserves outputs and names the project and provider', async (t) => {
   const root = await workspace(t)
+  await writeFile(
+    path.join(root, 'projects.yaml'),
+    fixture.replaceAll('    github_id:', '    cargo_id:')
+  )
   await writeFile(path.join(root, 'README.md'), 'Published README\n')
   await writeFile(path.join(root, 'latest-changes.md'), 'Published changes\n')
   const http = new HttpClient({
@@ -809,8 +830,7 @@ test('an exhausted registry 429 preserves outputs and names the project and prov
       now,
       providers: [
         {
-          id: 'cargo',
-          supports: () => true,
+          ...cargoDefinition,
           enrich: async (project) => {
             await http.getJson(
               `https://crates.io/api/v1/crates/${project.name}`,

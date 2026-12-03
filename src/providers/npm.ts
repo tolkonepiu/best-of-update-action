@@ -1,23 +1,26 @@
 import { z } from 'zod'
-import { HttpClient } from '../http.ts'
+import type { HttpClient } from '../http.ts'
 import type { Project } from '../model.ts'
 import { copyProject, mergeMetadata, monthly } from '../metadata.ts'
 import { packageId } from './ids.ts'
-import { metric, text, timestamp } from './schemas.ts'
-import type { MetadataProvider } from './types.ts'
 import type { ProviderDefinition } from './types.ts'
 import {
+  metric,
+  text,
+  timestamp,
   nonEmptyStringSchema,
-  nonNegativeNumberSchema
+  nonNegativeNumberSchema,
+  historyField
 } from '../schemas/scalars.ts'
 import { packageUrl } from './registry.ts'
 
-function npmFields(date: z.ZodType<string>) {
+function npmFields(date: z.ZodType<string>, mode: 'input' | 'history') {
+  const count = historyField(nonNegativeNumberSchema.optional(), mode, 'number')
   return {
     npm_id: nonEmptyStringSchema.optional(),
     npm_url: nonEmptyStringSchema.optional(),
-    npm_monthly_downloads: nonNegativeNumberSchema.optional(),
-    npm_dependent_project_count: nonNegativeNumberSchema.optional(),
+    npm_monthly_downloads: count,
+    npm_dependent_project_count: count,
     npm_latest_release_published_at: date.optional()
   }
 }
@@ -30,7 +33,7 @@ export const npmDefinition: ProviderDefinition<
   id: 'npm',
   monthlyDownloads: true,
   fields: npmFields,
-  create: ({ http }): MetadataProvider<Project, 'npm'> => new NpmProvider(http),
+  enrich: (project, { http }) => enrich(project, http),
   presentation: {
     displayOrder: 30,
     label: 'npm',
@@ -70,83 +73,69 @@ const npmSchema = packageSchema
   .refine((value) => Object.keys(value).length > 0)
 const downloadsSchema = z.object({ downloads: metric })
 
-export class NpmProvider implements MetadataProvider {
-  readonly id = 'npm'
-  private readonly http: HttpClient
-  constructor(http: HttpClient) {
-    this.http = http
-  }
-  supports(project: Project): boolean {
-    return !!project.npm_id
-  }
+async function enrich(project: Project, http: HttpClient): Promise<Project> {
+  const id = nonEmptyStringSchema.parse(project.npm_id)
+  if (!/^(?:@[^/]+\/)?[^/@]+$/.test(id)) throw new Error('Invalid npm ID')
+  packageId(id, true)
+  const encoded = encodeURIComponent(id)
+  const p = copyProject(project)
+  p.npm_url ||= `https://www.npmjs.com/package/${encoded}`
+  const data = await collect(encoded, http)
+  merge(p, data)
+  return p
+}
 
-  async enrich(project: Project, _now: Date): Promise<Project> {
-    if (!project.npm_id) return project
-    if (!/^(?:@[^/]+\/)?[^/@]+$/.test(project.npm_id))
-      throw new Error('Invalid npm ID')
-    packageId(project.npm_id, true)
-    const encoded = encodeURIComponent(project.npm_id)
-    const p = copyProject(project)
-    p.npm_url ||= `https://www.npmjs.com/package/${encoded}`
-    const data = await this.collect(encoded)
-    this.merge(p, data)
-    return p
-  }
+async function collect(encoded: string, http: HttpClient) {
+  const raw = await http.getJson(
+    `https://registry.npmjs.org/${encoded}`,
+    npmSchema
+  )
+  const info = raw ? normalize(raw) : undefined
+  const downloads = await http.getJson(
+    `https://api.npmjs.org/downloads/point/last-month/${encoded}`,
+    downloadsSchema
+  )
+  return { info, downloads }
+}
 
-  private async collect(encoded: string) {
-    const raw = await this.http.getJson(
-      `https://registry.npmjs.org/${encoded}`,
-      npmSchema
-    )
-    const info = raw ? this.normalize(raw) : undefined
-    const downloads = await this.http.getJson(
-      `https://api.npmjs.org/downloads/point/last-month/${encoded}`,
-      downloadsSchema
-    )
-    return { info, downloads }
+function normalize(info: z.infer<typeof npmSchema>) {
+  const version = info['dist-tags']?.latest
+  const selected = version ? info.versions?.[version] : undefined
+  const parsed = packageSchema
+    .refine((value) => Object.keys(value).length > 0)
+    .safeParse(selected === undefined ? info : selected)
+  if (!parsed.success) throw new Error('Invalid registry npm selected version')
+  return {
+    latest: parsed.data,
+    created: parseTime(info.time?.created),
+    modified: parseTime(info.time?.modified),
+    published: version ? parseTime(info.time?.[version]) : undefined
   }
+}
 
-  private normalize(info: z.infer<typeof npmSchema>) {
-    const version = info['dist-tags']?.latest
-    const selected = version ? info.versions?.[version] : undefined
-    const parsed = packageSchema
-      .refine((value) => Object.keys(value).length > 0)
-      .safeParse(selected === undefined ? info : selected)
-    if (!parsed.success)
-      throw new Error('Invalid registry npm selected version')
-    return {
-      latest: parsed.data,
-      created: this.parseTime(info.time?.created),
-      modified: this.parseTime(info.time?.modified),
-      published: version ? this.parseTime(info.time?.[version]) : undefined
-    }
+function parseTime(value: unknown): string | undefined {
+  if (value === undefined) return undefined
+  const parsed = timestamp.safeParse(value)
+  if (!parsed.success) throw new Error('Invalid registry npm timestamp')
+  return parsed.data
+}
+
+function merge(
+  p: Project,
+  { info, downloads }: Awaited<ReturnType<typeof collect>>
+): void {
+  if (info) {
+    const { latest } = info
+    mergeMetadata(p, {
+      ...latest,
+      license: typeof latest.license === 'string' ? latest.license : undefined,
+      created_at: info.created,
+      updated_at: info.modified
+    })
+    if (info.published) p.npm_latest_release_published_at = info.published
   }
-
-  private parseTime(value: unknown): string | undefined {
-    if (value === undefined) return undefined
-    const parsed = timestamp.safeParse(value)
-    if (!parsed.success) throw new Error('Invalid registry npm timestamp')
-    return parsed.data
-  }
-
-  private merge(
-    p: Project,
-    { info, downloads }: Awaited<ReturnType<NpmProvider['collect']>>
-  ): void {
-    if (info) {
-      const { latest } = info
-      mergeMetadata(p, {
-        ...latest,
-        license:
-          typeof latest.license === 'string' ? latest.license : undefined,
-        created_at: info.created,
-        updated_at: info.modified
-      })
-      if (info.published) p.npm_latest_release_published_at = info.published
-    }
-    if (downloads) {
-      p.npm_monthly_downloads = downloads.downloads
-      monthly(p, 'npm', downloads.downloads)
-    }
+  if (downloads) {
+    p.npm_monthly_downloads = downloads.downloads
+    monthly(p, 'npm', downloads.downloads)
   }
 }

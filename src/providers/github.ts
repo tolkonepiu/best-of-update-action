@@ -37,11 +37,11 @@ import {
   serverResponseErrorSchema,
   type RepositoryDto
 } from './github-schemas.ts'
-import type { MetadataProvider } from './types.ts'
 import type { ProviderDefinition } from './types.ts'
 import {
   nonEmptyStringSchema,
-  nonNegativeNumberSchema
+  nonNegativeNumberSchema,
+  historyField
 } from '../schemas/scalars.ts'
 
 const githubIdSchema = nonEmptyStringSchema.refine((id) => {
@@ -55,13 +55,14 @@ const githubIdSchema = nonEmptyStringSchema.refine((id) => {
   )
 }, 'Must be GitHub owner/repo, not a URL')
 
-function githubFields(date: z.ZodType<string>) {
+function githubFields(date: z.ZodType<string>, mode: 'input' | 'history') {
+  const count = historyField(nonNegativeNumberSchema.optional(), mode, 'number')
   return {
     github_id: githubIdSchema.optional(),
     updated_github_id: githubIdSchema.optional(),
     github_url: nonEmptyStringSchema.optional(),
-    github_release_downloads: nonNegativeNumberSchema.optional(),
-    github_dependent_project_count: nonNegativeNumberSchema.optional(),
+    github_release_downloads: count,
+    github_dependent_project_count: count,
     github_latest_release_published_at: date.optional()
   }
 }
@@ -80,8 +81,7 @@ export const githubDefinition: ProviderDefinition<
   id: 'github',
   monthlyDownloads: true,
   fields: githubFields,
-  create: ({ token, deps }): MetadataProvider<Project, 'github'> =>
-    new GitHubProvider(token, deps),
+  enrich: (project, ctx) => ctx.github.enrich(project, ctx.now, ctx.previous),
   presentation: {
     displayOrder: 0,
     label: 'GitHub',
@@ -287,7 +287,7 @@ function repositoryParameters(id: string): { owner: string; repo: string } {
   return { owner, repo }
 }
 
-export class GitHubProvider implements MetadataProvider {
+export class GitHubProvider {
   readonly id = 'github'
   private readonly client: InstanceType<typeof Client>
   private readonly authenticated: boolean
@@ -446,10 +446,6 @@ export class GitHubProvider implements MetadataProvider {
       }
     }
     return !budget.controller.signal.aborted
-  }
-
-  supports(project: Project): boolean {
-    return !!project.github_id
   }
 
   async enrich(project: Project, now: Date): Promise<Project> {

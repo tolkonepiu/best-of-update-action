@@ -1,13 +1,11 @@
 import { parse } from 'csv-parse/sync'
 import { stringify } from 'csv-stringify/sync'
 import type { Config, Project } from './model.ts'
-import { z } from 'zod'
 import {
   historyCsvSchema,
-  createHistoryRecordSchema,
-  historyDateSchema
+  createHistoryRecordSchema
 } from './schemas/history.ts'
-import { projectFields, type ProjectFor } from './schemas/project.ts'
+import type { ProjectFor } from './schemas/project.ts'
 import { providerDefinitions } from './providers/index.ts'
 import type { ProviderDefinitions } from './providers/types.ts'
 
@@ -66,19 +64,6 @@ export function getChanges(
   return changes
 }
 
-const booleans = new Set([
-  'show',
-  'ignore',
-  'group',
-  'resource',
-  'archived',
-  'disabled',
-  'new_addition'
-])
-const numeric =
-  /(?:_count|_downloads|_pulls|_stars|_installs|_score)$|^(?:projectrank|projectrank_placing|trending)$/
-const jsonFields = new Set(['labels', 'metadata', 'license_info'])
-
 export function parseHistory(csv: string): Project[]
 export function parseHistory<const D extends ProviderDefinitions>(
   csv: string,
@@ -88,7 +73,6 @@ export function parseHistory(
   csv: string,
   registry: ProviderDefinitions = providerDefinitions
 ) {
-  const fields = projectFields(historyDateSchema, registry, 'history')
   const historyRecordSchema = createHistoryRecordSchema(registry)
   const records = historyCsvSchema.parse(
     parse(csv, {
@@ -107,45 +91,14 @@ export function parseHistory(
         value === ''
       )
         continue
-      let schema: z.ZodRawShape[string] | undefined = Object.hasOwn(fields, key)
-        ? fields[key as keyof typeof fields]
-        : undefined
-      while (
-        schema instanceof z.ZodOptional ||
-        schema instanceof z.ZodNullable ||
-        schema instanceof z.ZodDefault
-      )
-        schema = schema.unwrap()
-      if (schema instanceof z.ZodString) {
-        output[key] = value
-      } else if (
-        schema instanceof z.ZodBoolean ||
-        (!schema && booleans.has(key))
-      ) {
-        if (!/^(true|false)$/i.test(value))
-          throw new Error(`Invalid history boolean ${key} at row ${index + 2}`)
-        output[key] = value.toLowerCase() === 'true'
-      } else if (
-        schema instanceof z.ZodNumber ||
-        (!schema && numeric.test(key))
-      ) {
-        if (value === 'NaN') continue
-        const number = Number(value)
-        if (!Number.isFinite(number))
-          throw new Error(`Invalid history number ${key} at row ${index + 2}`)
-        output[key] = number
-      } else if (schema && z.safeParse(schema, value).success) {
-        output[key] = value
-      } else if (schema || jsonFields.has(key)) {
-        // Legacy pandas serialized labels as Python repr; only those labels need compatibility.
-        if (key === 'labels' && value.startsWith("['")) {
-          output[key] = value.slice(2, -2).split("', '")
-        } else output[key] = JSON.parse(value)
-      } else output[key] = value
+      output[key] = value
     }
     if (typeof output.name !== 'string' || !output.name)
       throw new Error(`History row ${index + 2} requires name`)
-    return historyRecordSchema.parse(output)
+    const project = historyRecordSchema.parse(output)
+    for (const key of Object.keys(project) as (keyof typeof project)[])
+      if (project[key] === undefined) delete project[key]
+    return project
   })
 }
 

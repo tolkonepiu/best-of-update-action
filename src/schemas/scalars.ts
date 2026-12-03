@@ -1,5 +1,39 @@
 import { z } from 'zod'
 
+// Remote payloads remain strict; CSV decoding is opt-in at field factories.
+export const metric = z.number().nonnegative().finite()
+export const integer = metric.int().safe()
+export const timestamp = z
+  .string()
+  .refine((value) => Number.isFinite(Date.parse(value)))
+export const text = z.string().nullish()
+
+export function historyField<S extends z.ZodType>(
+  schema: S,
+  mode: 'input' | 'history',
+  representation: 'number' | 'boolean' | 'json' | 'labels'
+) {
+  if (mode === 'input') return schema
+  return z.preprocess((value) => {
+    if (typeof value !== 'string') return value
+    if (representation === 'number') {
+      if (value === 'NaN') return undefined
+      const number = Number(value)
+      if (!Number.isFinite(number)) throw new Error('Invalid history number')
+      return number
+    }
+    if (representation === 'boolean') {
+      if (!/^(true|false)$/i.test(value))
+        throw new Error('Invalid history boolean')
+      return value.toLowerCase() === 'true'
+    }
+    // Legacy pandas serialized labels as Python repr.
+    if (representation === 'labels' && value.startsWith("['"))
+      return value.slice(2, -2).split("', '")
+    return JSON.parse(value)
+  }, schema)
+}
+
 export const nonEmptyStringSchema = z
   .string()
   .refine((value) => !!value.trim(), 'Must be a non-empty string')

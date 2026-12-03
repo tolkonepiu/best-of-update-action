@@ -1,6 +1,5 @@
 import { z } from 'zod'
 import { projectFields, type ProjectFor } from './project.ts'
-import { providerDefinitions } from '../providers/index.ts'
 import type { ProviderDefinitions } from '../providers/types.ts'
 
 export const historyDateSchema = z
@@ -17,6 +16,3 @@ export function createHistoryRecordSchema<const D extends ProviderDefinitions>(
     projectFields(historyDateSchema, registry, 'history')
   ) as unknown as z.ZodType<ProjectFor<D>>
 }
-
-export const historyRecordSchema =
-  createHistoryRecordSchema(providerDefinitions)

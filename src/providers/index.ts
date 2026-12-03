@@ -1,14 +1,14 @@
 import { HttpClient, type Dependencies } from '../http.ts'
 import { GitHubProvider, githubDefinition } from './github.ts'
-import { NpmProvider, npmDefinition } from './npm.ts'
-import { PyPIProvider, pypiDefinition } from './pypi.ts'
-import { CargoProvider, cargoDefinition } from './cargo.ts'
-import { CondaProvider, condaDefinition } from './conda.ts'
-import { DockerHubProvider, dockerhubDefinition } from './dockerhub.ts'
-import { GreasyForkProvider, greasyForkDefinition } from './greasy-fork.ts'
-import { MavenProvider, mavenDefinition } from './maven.ts'
-import { GoProvider, goDefinition } from './go.ts'
-import type { MetadataProvider, ProviderDefinitions } from './types.ts'
+import { npmDefinition } from './npm.ts'
+import { pypiDefinition } from './pypi.ts'
+import { cargoDefinition } from './cargo.ts'
+import { condaDefinition } from './conda.ts'
+import { dockerhubDefinition } from './dockerhub.ts'
+import { greasyForkDefinition } from './greasy-fork.ts'
+import { mavenDefinition } from './maven.ts'
+import { goDefinition } from './go.ts'
+import type { ProviderContext, ProviderDefinitions } from './types.ts'
 
 export const providerDefinitions = [
   githubDefinition,
@@ -22,24 +22,17 @@ export const providerDefinitions = [
   goDefinition
 ] as const satisfies ProviderDefinitions
 
-export type { MetadataProvider, ProviderId } from './types.ts'
-export {
-  GitHubProvider,
-  NpmProvider,
-  PyPIProvider,
-  CargoProvider,
-  CondaProvider,
-  DockerHubProvider,
-  GreasyForkProvider,
-  MavenProvider,
-  GoProvider
-}
-
-export function createMetadataProviders(
+export function createProviderContext(
   token: string,
   deps: Dependencies = {},
-  registry: ProviderDefinitions = providerDefinitions
-): readonly MetadataProvider[] {
-  const http = new HttpClient(deps)
-  return registry.map((definition) => definition.create({ http, token, deps }))
+  now: Date = new Date(),
+  signal?: AbortSignal
+): ProviderContext {
+  return {
+    now,
+    http: new HttpClient(deps),
+    github: new GitHubProvider(token, deps),
+    warn: deps.warn,
+    signal
+  }
 }

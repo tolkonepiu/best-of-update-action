@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { HttpClient } from '../http.ts'
+import type { HttpClient } from '../http.ts'
 import type { Project } from '../model.ts'
 import {
   copyProject,
@@ -9,21 +9,24 @@ import {
   monthsSince
 } from '../metadata.ts'
 import { packageId } from './ids.ts'
-import { metric, text, timestamp } from './schemas.ts'
-import type { MetadataProvider } from './types.ts'
 import type { ProviderDefinition } from './types.ts'
 import {
+  metric,
+  text,
+  timestamp,
   nonEmptyStringSchema,
-  nonNegativeNumberSchema
+  nonNegativeNumberSchema,
+  historyField
 } from '../schemas/scalars.ts'
 import { packageUrl } from './registry.ts'
 
-function condaFields(date: z.ZodType<string>) {
+function condaFields(date: z.ZodType<string>, mode: 'input' | 'history') {
+  const count = historyField(nonNegativeNumberSchema.optional(), mode, 'number')
   return {
     conda_id: nonEmptyStringSchema.optional(),
     conda_url: nonEmptyStringSchema.optional(),
-    conda_total_downloads: nonNegativeNumberSchema.optional(),
-    conda_dependent_project_count: nonNegativeNumberSchema.optional(),
+    conda_total_downloads: count,
+    conda_dependent_project_count: count,
     conda_latest_release_published_at: date.optional()
   }
 }
@@ -36,8 +39,7 @@ export const condaDefinition: ProviderDefinition<
   id: 'conda',
   monthlyDownloads: true,
   fields: condaFields,
-  create: ({ http }): MetadataProvider<Project, 'conda'> =>
-    new CondaProvider(http),
+  enrich: (project, { http, now }) => enrich(project, http, now),
   presentation: {
     displayOrder: 20,
     label: 'Conda',
@@ -77,53 +79,40 @@ const condaSchema = z
       value.files !== undefined
   )
 
-export class CondaProvider implements MetadataProvider {
-  readonly id = 'conda'
-  private readonly http: HttpClient
-  constructor(http: HttpClient) {
-    this.http = http
-  }
-  supports(project: Project): boolean {
-    return !!project.conda_id
-  }
+async function enrich(
+  project: Project,
+  http: HttpClient,
+  now: Date
+): Promise<Project> {
+  const rawId = nonEmptyStringSchema.parse(project.conda_id)
+  const id = rawId.includes('/') ? rawId : `anaconda/${rawId}`
+  if (id.split('/').length !== 2) throw new Error('Invalid Conda ID')
+  const encoded = packageId(id, true)
+  const p = copyProject(project)
+  p.conda_url ||= `https://anaconda.org/${encoded}`
+  const data = await http.getJson(
+    `https://api.anaconda.org/package/${encoded}`,
+    condaSchema
+  )
+  if (data) merge(p, data, now)
+  return p
+}
 
-  async enrich(project: Project, now: Date): Promise<Project> {
-    if (!project.conda_id) return project
-    const id = project.conda_id.includes('/')
-      ? project.conda_id
-      : `anaconda/${project.conda_id}`
-    if (id.split('/').length !== 2) throw new Error('Invalid Conda ID')
-    const encoded = packageId(id, true)
-    const p = copyProject(project)
-    p.conda_url ||= `https://anaconda.org/${encoded}`
-    const data = await this.http.getJson(
-      `https://api.anaconda.org/package/${encoded}`,
-      condaSchema
+function merge(p: Project, data: z.infer<typeof condaSchema>, now: Date): void {
+  mergeMetadata(p, {
+    ...data,
+    description: data.summary,
+    updated_at: data.modified_at
+  })
+  if (data.modified_at) p.conda_latest_release_published_at = data.modified_at
+  if (data.versions) maximum(p, 'release_count', data.versions.length)
+  if (data.files) {
+    p.conda_total_downloads = data.files.reduce(
+      (sum, file) => sum + file.ndownloads,
+      0
     )
-    if (data) this.merge(p, data, now)
-    return p
-  }
-
-  private merge(
-    p: Project,
-    data: z.infer<typeof condaSchema>,
-    now: Date
-  ): void {
-    mergeMetadata(p, {
-      ...data,
-      description: data.summary,
-      updated_at: data.modified_at
-    })
-    if (data.modified_at) p.conda_latest_release_published_at = data.modified_at
-    if (data.versions) maximum(p, 'release_count', data.versions.length)
-    if (data.files) {
-      p.conda_total_downloads = data.files.reduce(
-        (sum, file) => sum + file.ndownloads,
-        0
-      )
-      const months = monthsSince(data.created_at, now)
-      if (months)
-        monthly(p, 'conda', Math.floor(p.conda_total_downloads / months))
-    }
+    const months = monthsSince(data.created_at, now)
+    if (months)
+      monthly(p, 'conda', Math.floor(p.conda_total_downloads / months))
   }
 }

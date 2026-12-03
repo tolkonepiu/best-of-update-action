@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { integer, timestamp } from './schemas.ts'
+import { integer, timestamp } from '../schemas/scalars.ts'
 
 const pageInfo = z.object({ hasNextPage: z.boolean() })
 const assetSchema = z.object({ downloadCount: integer.nullish() })

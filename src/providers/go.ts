@@ -1,21 +1,35 @@
-import type { Project } from '../model.ts'
-import { copyProject } from '../metadata.ts'
-import { packageId } from './ids.ts'
-import type { MetadataProvider } from './types.ts'
 import type { z } from 'zod'
+import { packageId } from './ids.ts'
 import type { ProviderDefinition } from './types.ts'
 import {
   nonEmptyStringSchema,
-  nonNegativeNumberSchema
+  nonNegativeNumberSchema,
+  historyField
 } from '../schemas/scalars.ts'
 import { packageUrl } from './registry.ts'
 
-function goFields(date: z.ZodType<string>) {
+function goFields(date: z.ZodType<string>, mode: 'input' | 'history') {
   return {
-    go_id: nonEmptyStringSchema.optional(),
+    go_id: (mode === 'history'
+      ? nonEmptyStringSchema
+      : nonEmptyStringSchema.refine((id) => !!goHref(id), 'Invalid Go ID')
+    ).optional(),
     go_url: nonEmptyStringSchema.optional(),
-    go_dependent_project_count: nonNegativeNumberSchema.optional(),
+    go_dependent_project_count: historyField(
+      nonNegativeNumberSchema.optional(),
+      mode,
+      'number'
+    ),
     go_latest_release_published_at: date.optional()
+  }
+}
+
+function goHref(id: string): string | undefined {
+  try {
+    packageId(id, true)
+    return packageUrl(id, (encoded) => `https://pkg.go.dev/${encoded}`)
+  } catch {
+    return undefined
   }
 }
 
@@ -27,7 +41,6 @@ export const goDefinition: ProviderDefinition<
   id: 'go',
   monthlyDownloads: false,
   fields: goFields,
-  create: (): MetadataProvider<Project, 'go'> => new GoProvider(),
   presentation: {
     displayOrder: 70,
     label: 'Go',
@@ -40,20 +53,7 @@ export const goDefinition: ProviderDefinition<
         { kind: 'date', value: p.go_latest_release_published_at }
       ]
     }),
-    href: (id) => packageUrl(id, (encoded) => `https://pkg.go.dev/${encoded}`),
+    href: goHref,
     install: (id) => `go install ${id}`
-  }
-}
-
-export class GoProvider implements MetadataProvider {
-  readonly id = 'go'
-  supports(project: Project): boolean {
-    return !!project.go_id
-  }
-  async enrich(project: Project, _now: Date): Promise<Project> {
-    if (!project.go_id) return project
-    const p = copyProject(project)
-    p.go_url ||= `https://pkg.go.dev/${packageId(project.go_id, true)}`
-    return p
   }
 }

@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createMetadataProviders } from '../src/providers/index.ts'
+import {
+  createProviderContext,
+  providerDefinitions
+} from '../src/providers/index.ts'
+import { parseDocument } from '../src/config.ts'
+import { mavenDefinition } from '../src/providers/maven.ts'
 import type { Clock, Dependencies } from '../src/http.ts'
 import type { Project } from '../src/model.ts'
 import { defaultConfig } from '../src/config.ts'
@@ -11,9 +16,14 @@ async function enrichPackages(
   now: Date,
   deps: Dependencies = {}
 ): Promise<Project> {
-  for (const provider of createMetadataProviders('', deps)) {
-    if (provider.id !== 'github' && provider.supports(project))
-      project = await provider.enrich(project, now)
+  const context = createProviderContext('', deps, now)
+  for (const provider of providerDefinitions) {
+    if (
+      provider.id !== 'github' &&
+      provider.enrich &&
+      provider.presentation.select(project).id
+    )
+      project = await provider.enrich(project, context)
   }
   return project
 }
@@ -31,8 +41,8 @@ function virtualClock(): Clock {
     }
   }
 }
-test('provider factory exposes deterministic composition order and support predicates', () => {
-  const providers = createMetadataProviders('')
+test('definitions expose deterministic collection order and shared ID selection', () => {
+  const providers = providerDefinitions
   assert.deepEqual(
     providers.map((provider) => provider.id),
     [
@@ -48,14 +58,35 @@ test('provider factory exposes deterministic composition order and support predi
     ]
   )
   assert.equal(
-    providers.every((provider) => !provider.supports({ name: 'manual' })),
+    providers.every(
+      (provider) => !provider.presentation.select({ name: 'manual' }).id
+    ),
     true
   )
   assert.deepEqual(
     providers
-      .filter((provider) => provider.supports({ name: 'npm', npm_id: 'test' }))
+      .filter(
+        (provider) =>
+          provider.presentation.select({ name: 'npm', npm_id: 'test' }).id
+      )
       .map((provider) => provider.id),
     ['npm']
+  )
+})
+
+test('provider context shares run-local HTTP and GitHub state without global caches', () => {
+  const first = createProviderContext('', {}, now)
+  const second = createProviderContext('', {}, now)
+  assert.equal(first.now, now)
+  assert.notEqual(first.http, second.http)
+  assert.notEqual(first.github, second.github)
+  assert.equal(
+    providerDefinitions.find((p) => p.id === 'go')?.enrich,
+    undefined
+  )
+  assert.equal(
+    providerDefinitions.find((p) => p.id === 'maven')?.enrich,
+    undefined
   )
 })
 test('scoped npm ID encoded at fixed origins; package license never overrides GitHub', async () => {
@@ -193,11 +224,11 @@ test('Conda and Docker age averages, stars, Greasy Fork fan score, canonical Mav
   assert.equal(p.star_count, 3)
   assert.equal(p.greasy_fork_fan_score, -2)
   assert.equal(p.greasy_fork_total_installs, 0)
-  assert.equal(p.maven_url, 'https://central.sonatype.com/artifact/a.b/c')
-  assert.equal(p.go_url, 'https://pkg.go.dev/example.org/a')
+  assert.equal(p.maven_url, undefined)
+  assert.equal(p.go_url, undefined)
 })
 
-test('Maven enrichment and rendering use canonical encoded links and preserve manual URLs', async () => {
+test('presentation-only Maven renders canonical encoded links and preserves manual URLs', async () => {
   for (const manual of [undefined, 'https://example.org/manual']) {
     const project: Project = {
       name: 'Maven',
@@ -206,7 +237,7 @@ test('Maven enrichment and rendering use canonical encoded links and preserve ma
     }
     const result = await enrichPackages(project, now)
     const expected = manual ?? 'https://central.sonatype.com/artifact/a.b/c%2Bd'
-    assert.equal(result.maven_url, expected)
+    assert.equal(result.maven_url, manual)
     assert.equal(project.maven_url, manual)
     const output = renderList(
       {
@@ -221,11 +252,24 @@ test('Maven enrichment and rendering use canonical encoded links and preserve ma
     assert.ok(output.includes(`[Maven](${expected})`), output)
   }
   for (const id of ['a', 'a:b:c', ':b', 'a:', 'a:b/c', 'a:b?c']) {
-    await assert.rejects(
-      enrichPackages({ name: 'Invalid', maven_id: id }, now),
+    assert.throws(
+      () => parseDocument(`projects: [{name: Invalid, maven_id: "${id}"}]`),
       /Invalid/
     )
+    assert.equal(mavenDefinition.presentation.href(id), undefined)
   }
+})
+
+test('Go presentation validates package IDs without generating stored URLs', () => {
+  for (const id of [
+    'https://evil.org/a',
+    'example.org/../a',
+    'example.org/a?b'
+  ])
+    assert.throws(
+      () => parseDocument(`projects: [{name: Invalid, go_id: "${id}"}]`),
+      /Invalid Go ID/
+    )
 })
 
 test('optional 404 warns without erasing measured/manual data', async () => {
