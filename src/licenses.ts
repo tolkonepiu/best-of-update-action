@@ -1,7 +1,7 @@
 import parse from 'spdx-expression-parse'
 import ids from 'spdx-license-ids/index.json' with { type: 'json' }
 import deprecatedIds from 'spdx-license-ids/deprecated.json' with { type: 'json' }
-import { html, httpUrl, markdown } from './escape.ts'
+import { httpUrl } from './escape.ts'
 import type { LicenseInfo, Project } from './model.ts'
 
 export const defaultAllowedLicenses = [
@@ -139,9 +139,4 @@ export function licensePresentation(project: Project): {
   if (project.license_scope) suffix += ` — scope: ${project.license_scope}`
   if (project.license_note) suffix += ` — ${project.license_note}`
   return { label, url: info.url, suffix: suffix.replace(/[\r\n\t]+/g, ' ') }
-}
-
-export function renderLicense(project: Project): string {
-  const { label, url, suffix } = licensePresentation(project)
-  return (url ? `[${html(label)}](<${url}>)` : html(label)) + markdown(suffix)
 }

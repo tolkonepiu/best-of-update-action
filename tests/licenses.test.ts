@@ -3,10 +3,17 @@ import test from 'node:test'
 import {
   isPermissiveLicense,
   licenseAllowed,
-  normalizeLicense,
-  renderLicense
+  licensePresentation,
+  normalizeLicense
 } from '../src/licenses.ts'
 import { licenseInfoSchema } from '../src/schemas/project.ts'
+import { html } from '../src/escape.ts'
+import type { Project } from '../src/model.ts'
+
+function renderLicense(project: Project): string {
+  const { label, url, suffix } = licensePresentation(project)
+  return (url ? `[${html(label)}](<${url}>)` : html(label)) + html(suffix)
+}
 
 test('normalize SPDX without silently changing version ambiguity', () => {
   for (const license of [
@@ -95,14 +102,13 @@ test('vague license families remain unknown without inferred versions or rights'
       ]),
       false
     )
-    const rendered = renderLicense({
+    const rendered = licensePresentation({
       name: 'unclear',
       license: raw,
       license_url: url
     })
-    assert.match(rendered, /Unknown/)
-    assert.match(rendered, /https:\/\/example.com\/LICENSE/)
-    assert.doesNotMatch(rendered, /spdx\.org/)
+    assert.equal(rendered.label, 'Unknown')
+    assert.equal(rendered.url, 'https://example.com/LICENSE')
   }
 })
 

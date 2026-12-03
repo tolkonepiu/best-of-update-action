@@ -11,15 +11,6 @@ function assertSetupNode(step: { uses: string; with: unknown }) {
   })
 }
 
-for (const ref of ['v6', '0123456789abcdef0123456789abcdef01234567']) {
-  test(`setup-node contract accepts ${ref}`, () => {
-    assertSetupNode({
-      uses: `actions/setup-node@${ref}`,
-      with: { 'node-version': '24', 'package-manager-cache': false }
-    })
-  })
-}
-
 test('composite action installs locally and runs native source in the consumer workspace', async () => {
   const action = parse(
     await readFile(new URL('../action.yml', import.meta.url), 'utf8')

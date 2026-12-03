@@ -1,31 +1,11 @@
 import * as core from '@actions/core'
 import { run } from './runner.ts'
 
-export function errorDebug(error: unknown): string {
-  const seen = new Set<Error>()
+/** Stack traces of an error and its causes, for the debug log. */
+export function errorDetails(error: unknown): string {
   const lines: string[] = []
-  while (error instanceof Error && !seen.has(error) && seen.size < 5) {
-    seen.add(error)
-    const name = error.constructor.name.slice(0, 80)
-    const code = (error as NodeJS.ErrnoException).code
-    lines.push(
-      `${seen.size === 1 ? 'Error' : 'Caused by'}: ${name}${typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? ` (${code})` : ''}`
-    )
-    // Drop the whole message (including multiline JSON excerpts) before reading frames.
-    const stack = error.stack ?? ''
-    const heading = `${error.name}: ${error.message}`
-    for (const frame of (stack.startsWith(heading)
-      ? stack.slice(heading.length)
-      : stack
-    )
-      .split('\n')
-      .filter((line) => /^\s+at /.test(line))
-      .slice(0, 8)) {
-      const location = frame.match(
-        /(?:file:\/\/\/|\/|node:)[^\s()?#]+:\d+:\d+(?=\)?$)/
-      )?.[0]
-      if (location) lines.push(`    at ${location.slice(0, 400)}`)
-    }
+  for (let depth = 0; error instanceof Error && depth < 5; depth++) {
+    lines.push(`${depth ? 'Caused by: ' : ''}${error.stack ?? error.message}`)
     error = error.cause
   }
   return lines.join('\n')
@@ -49,6 +29,6 @@ export async function main(): Promise<void> {
     )
   } catch (error) {
     core.setFailed(error instanceof Error ? error.message : String(error))
-    core.debug(errorDebug(error))
+    core.debug(errorDetails(error))
   }
 }
