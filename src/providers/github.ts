@@ -4,7 +4,8 @@ import { throttling } from '@octokit/plugin-throttling'
 import { z } from 'zod'
 import { schemaDiagnostics } from '../diagnostics.ts'
 import { validUrl } from '../escape.ts'
-import { boundedFetch, type Dependencies } from '../http.ts'
+import type { Dependencies } from '../http.ts'
+import { GitHubPacing, type GitHubClock } from './github-pacing.ts'
 import type { Project, ProjectMetadata, ReleaseDownloads } from '../model.ts'
 import {
   copyProject,
@@ -19,8 +20,6 @@ import {
   contributorsSchema,
   contributorsOverflowSchema,
   coreGraphqlSchema,
-  graphqlSchema,
-  hasResourceFault,
   licenseSchema,
   normalizeGraphql,
   restReleasesSchema,
@@ -110,25 +109,6 @@ export const githubDefinition: ProviderDefinition<
 }
 
 const Client = Octokit.plugin(retry, throttling)
-const query = `query($owner:String!,$repo:String!,$since:GitTimestamp!){
-  repository(owner:$owner,name:$repo){
-    name nameWithOwner description homepageUrl createdAt pushedAt isArchived
-    packageJson:object(expression:"HEAD:package.json"){__typename}
-    pyprojectToml:object(expression:"HEAD:pyproject.toml"){__typename}
-    licenseInfo{spdxId}
-    stargazers{totalCount} forks{totalCount} watchers{totalCount}
-    openIssues:issues(states:OPEN){totalCount} closedIssues:issues(states:CLOSED){totalCount}
-    pullRequests{totalCount}
-    defaultBranchRef{target{... on Commit{
-      committedDate history{totalCount} recent:history(since:$since){totalCount}
-    }}}
-    releases(first:100,orderBy:{field:CREATED_AT,direction:DESC}){
-      totalCount pageInfo{hasNextPage} nodes{publishedAt tagName isDraft isPrerelease
-        releaseAssets(first:100){nodes{downloadCount} pageInfo{hasNextPage}}
-      }
-    }
-  }
-}`
 const coreQuery = `query($owner:String!,$repo:String!){
   repository(owner:$owner,name:$repo){
     name nameWithOwner description homepageUrl createdAt pushedAt isArchived
@@ -147,7 +127,6 @@ const coreQuery = `query($owner:String!,$repo:String!){
 const MAX_RATE_LIMIT_RETRIES = 2
 const MAX_RATE_LIMIT_WAIT_SECONDS = 300
 
-class GraphQLResourceError extends Error {}
 class GitHubNotFoundError extends Error {}
 type GitHubBlockReason = NonNullable<ProjectMetadata['github_block_reason']>
 class GitHubBlockedError extends Error {
@@ -168,7 +147,6 @@ class GitHubRequestError extends Error {
     this.status = status
   }
 }
-class GitHubServerError extends GitHubRequestError {}
 
 // SDK errors carry the HTTP response when GitHub actually answered.
 const requestErrorSchema = z.object({
@@ -208,13 +186,16 @@ function linkPage(
 
 // A per_page=1 listing exposes its total as the number of the last page.
 function listCount(response: ApiResponse<unknown[]>): number {
-  return linkPage(response.link, 'last') ?? response.data.length
+  const last = linkPage(response.link, 'last')
+  if (last !== undefined) return last
+  if (linkPage(response.link, 'next') !== undefined)
+    throw new Error('Incomplete GitHub count pagination')
+  return response.data.length
 }
 
 function checkGraphql(raw: unknown): void {
   if (repositoryNotFoundSchema.safeParse(raw).success)
     throw new GitHubNotFoundError()
-  if (hasResourceFault(raw)) throw new GraphQLResourceError()
 }
 
 export class GitHubProvider {
@@ -222,10 +203,16 @@ export class GitHubProvider {
   private readonly cache = new Map<string, Promise<RepositoryDto>>()
   private readonly token: string
   private readonly dependencies: Dependencies
+  private readonly pacing: GitHubPacing
 
-  constructor(token: string, dependencies: Dependencies = {}) {
+  constructor(
+    token: string,
+    dependencies: Dependencies = {},
+    clock?: GitHubClock
+  ) {
     this.token = token
     this.dependencies = dependencies
+    this.pacing = new GitHubPacing(dependencies, clock)
     const onLimit =
       (kind: string) =>
       (
@@ -246,7 +233,7 @@ export class GitHubProvider {
       }
     this.client = new Client({
       auth: token || undefined,
-      request: { fetch: boundedFetch(dependencies) },
+      request: { fetch: this.pacing.fetch },
       // 429 is handled by throttling, which honors GitHub's reset headers.
       retry: {
         retries: dependencies.retries ?? 3,
@@ -305,10 +292,14 @@ export class GitHubProvider {
     signal?.throwIfAborted()
     let response
     try {
-      response = await this.client.request(route, {
-        ...parameters,
-        request: { signal }
-      })
+      response = await this.pacing.request(
+        () =>
+          this.client.request(route, {
+            ...parameters,
+            request: { signal }
+          }),
+        signal
+      )
     } catch (error) {
       signal?.throwIfAborted()
       const failure = requestErrorSchema.safeParse(error).data
@@ -320,10 +311,7 @@ export class GitHubProvider {
       const status = failure?.status
       const requestId = failure?.response?.headers?.['x-github-request-id']
       const message = `GitHub ${context} request failed for ${id}${status ? ` (HTTP ${status})` : ''}${typeof requestId === 'string' ? `; requestId=${requestId}` : ''}`
-      // Only an actual server response counts; transport failures are also reported as 500.
-      throw status !== undefined && status >= 500 && failure?.response
-        ? new GitHubServerError(status, message, { cause: error })
-        : new GitHubRequestError(status, message, { cause: error })
+      throw new GitHubRequestError(status, message, { cause: error })
     }
     if (route === 'POST /graphql') checkGraphql(response.data)
     const parsed = schema.safeParse(
@@ -343,49 +331,6 @@ export class GitHubProvider {
   private async collect(id: string, now: Date): Promise<RepositoryDto> {
     const parameters = repositoryParameters(id)
     const since = new Date(now.getTime() - 90 * 86_400_000).toISOString()
-    let result: RepositoryDto
-    try {
-      result = normalizeGraphql(
-        (
-          await this.request(
-            id,
-            'POST /graphql',
-            { query, variables: { ...parameters, since } },
-            graphqlSchema
-          )
-        ).data
-      )
-    } catch (error) {
-      if (
-        !(error instanceof GraphQLResourceError) &&
-        !(error instanceof GitHubServerError)
-      )
-        throw error
-      this.dependencies.warn?.(
-        `GitHub query recovery for ${id}: ${error instanceof GraphQLResourceError ? 'resource-limit' : `server-error HTTP ${error.status}`}; collecting reduced core query and REST heavy sections`
-      )
-      result = await this.collectReduced(id, parameters, since)
-    }
-    const canonical = repositoryParameters(result.nameWithOwner ?? id)
-    const { releases } = result
-    if (
-      releases.hasNextPage ||
-      (releases.totalCount ?? 0) > (releases.nodes?.length ?? 0) ||
-      releases.nodes?.some(
-        (release) => release?.releaseAssets?.pageInfo?.hasNextPage
-      )
-    )
-      result.releases = await this.collectReleases(id, canonical)
-    result.licenseUrl = await this.collectLicenseUrl(id, canonical)
-    result.contributors = await this.collectContributors(id, canonical)
-    return result
-  }
-
-  private async collectReduced(
-    id: string,
-    parameters: { owner: string; repo: string },
-    since: string
-  ): Promise<RepositoryDto> {
     const r = (
       await this.request(
         id,
@@ -396,10 +341,15 @@ export class GitHubProvider {
       )
     ).data.data.repository
     const canonical = repositoryParameters(r.nameWithOwner ?? id)
-    const releases = await this.collectReleases(id, canonical)
-    let defaultBranchRef: z.infer<
-      typeof graphqlSchema
-    >['data']['repository']['defaultBranchRef'] = null
+    const releases: RepositoryDto['releases'] =
+      r.releases.totalCount === 0
+        ? { nodes: [], totalCount: 0, hasNextPage: false }
+        : await this.collectReleases(id, canonical)
+    releases.totalCount = Math.max(
+      r.releases.totalCount,
+      releases.totalCount ?? 0
+    )
+    const result = normalizeGraphql({ data: { repository: r } })
     if (r.defaultBranchRef?.target) {
       const commits = 'GET /repos/{owner}/{repo}/commits'
       const all = await this.request(
@@ -416,27 +366,16 @@ export class GitHubProvider {
         commitsSchema,
         'commits'
       )
-      defaultBranchRef = {
-        target: {
-          committedDate: r.defaultBranchRef.target.committedDate,
-          history: { totalCount: listCount(all) },
-          recent: { totalCount: listCount(recent) }
-        }
+      result.commit = {
+        date: r.defaultBranchRef.target.committedDate,
+        total: listCount(all),
+        recent: listCount(recent)
       }
     }
-    return normalizeGraphql({
-      data: {
-        repository: {
-          ...r,
-          defaultBranchRef,
-          releases: {
-            totalCount: releases.totalCount ?? r.releases.totalCount,
-            nodes: releases.nodes,
-            pageInfo: { hasNextPage: false }
-          }
-        }
-      }
-    })
+    result.releases = releases
+    result.licenseUrl = await this.collectLicenseUrl(id, canonical)
+    result.contributors = await this.collectContributors(id, canonical)
+    return result
   }
 
   // Release listings embed their assets, so each page costs one request.

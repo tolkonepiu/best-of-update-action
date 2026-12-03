@@ -44,23 +44,10 @@ projects:
     pullRequests: { totalCount: 1 },
     defaultBranchRef: {
       target: {
-        committedDate: timestamp,
-        history: { totalCount: 12 },
-        recent: { totalCount: 1 }
+        committedDate: timestamp
       }
     },
-    releases: {
-      totalCount: 1,
-      nodes: [
-        {
-          tagName: 'v1.0.0',
-          publishedAt: timestamp,
-          isDraft: false,
-          isPrerelease: false,
-          releaseAssets: { nodes: [null, { downloadCount: 7 }] }
-        }
-      ]
-    }
+    releases: { totalCount: 1 }
   }
   const bootstrap = `
     const repository = ${JSON.stringify(repository)};
@@ -73,6 +60,20 @@ projects:
       if (url.endsWith('/license')) return Response.json({
         html_url: 'https://github.com/example/visible/blob/main/LICENSE'
       });
+      if (url.includes('/releases?')) return Response.json([{
+        tag_name: 'v1.0.0',
+        published_at: repository.pushedAt,
+        draft: false,
+        prerelease: false,
+        assets: [null, {download_count: 7}]
+      }]);
+      if (url.includes('/commits?')) return Response.json(
+        [{commit: {committer: {date: repository.pushedAt}}}],
+        {headers: {
+          link: '<https://api.github.com/repos/example/visible/commits?page=' +
+            (new URL(url).searchParams.has('since') ? 1 : 12) + '>; rel="last"'
+        }}
+      );
       if (url.includes('/contributors')) return Response.json([]);
       throw new Error('Unexpected smoke network request');
     };

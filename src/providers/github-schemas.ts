@@ -3,7 +3,7 @@ import { integer, timestamp } from '../schemas/scalars.ts'
 
 const pageInfo = z.object({ hasNextPage: z.boolean() })
 const assetSchema = z.object({ downloadCount: integer.nullish() })
-export const releaseSchema = z.object({
+const releaseSchema = z.object({
   publishedAt: timestamp.nullish(),
   tagName: z.string().nullish(),
   isDraft: z.boolean().optional(),
@@ -19,11 +19,6 @@ const countConnection = z.object({ totalCount: integer })
 const repositoryObject = z
   .object({ __typename: z.enum(['Blob', 'Tree', 'Commit', 'Tag']) })
   .nullish()
-const commitSchema = z.object({
-  committedDate: timestamp.nullish(),
-  history: countConnection,
-  recent: countConnection
-})
 const repositorySchema = z.object({
   name: z.string().nullish(),
   nameWithOwner: z.string().nullish(),
@@ -41,37 +36,16 @@ const repositorySchema = z.object({
   openIssues: countConnection,
   closedIssues: countConnection,
   pullRequests: countConnection,
-  defaultBranchRef: z.object({ target: commitSchema.nullable() }).nullable(),
-  releases: z.object({
-    totalCount: integer,
-    nodes: z.array(releaseSchema.nullable()).nullable(),
-    pageInfo: pageInfo.optional()
-  })
+  defaultBranchRef: z
+    .object({
+      target: z.object({ committedDate: timestamp.nullable() }).nullable()
+    })
+    .nullable(),
+  releases: countConnection
 })
-export const graphqlSchema = z.object({
+export const coreGraphqlSchema = z.object({
   data: z.object({ repository: repositorySchema }),
   errors: z.array(z.unknown()).max(0).optional()
-})
-export const coreGraphqlSchema = graphqlSchema.extend({
-  data: z.object({
-    repository: repositorySchema
-      .omit({ defaultBranchRef: true, releases: true })
-      .extend({
-        defaultBranchRef: z
-          .object({
-            target: z.object({ committedDate: timestamp.nullable() }).nullable()
-          })
-          .nullable(),
-        releases: countConnection
-      })
-  })
-})
-const graphqlErrorsSchema = z.object({
-  errors: z
-    .array(
-      z.object({ type: z.string().optional(), message: z.string().optional() })
-    )
-    .nonempty()
 })
 export const repositoryNotFoundSchema = z.object({
   data: z.object({ repository: z.null() }),
@@ -83,26 +57,6 @@ export const repositoryNotFoundSchema = z.object({
   ])
 })
 
-export function hasResourceFault(raw: unknown): boolean {
-  const parsed = graphqlErrorsSchema.safeParse(raw)
-  return (
-    parsed.success &&
-    parsed.data.errors.every((error) => {
-      if (error.type)
-        return (
-          error.type === 'MAX_NODE_LIMIT_EXCEEDED' ||
-          error.type === 'RESOURCE_LIMITS_EXCEEDED'
-        )
-      return (
-        error.message
-          ?.trim()
-          .replace(/\s+/g, ' ')
-          .replace(/[.!]$/, '')
-          .toLowerCase() === 'resource limits for this query exceeded'
-      )
-    })
-  )
-}
 export const restReleasesSchema = z.array(
   z
     .object({
@@ -187,10 +141,9 @@ export interface RepositoryDto {
 }
 
 export function normalizeGraphql(
-  dto: z.infer<typeof graphqlSchema>
+  dto: z.infer<typeof coreGraphqlSchema>
 ): RepositoryDto {
   const r = dto.data.repository
-  const commit = r.defaultBranchRef?.target
   return {
     name: r.name,
     nameWithOwner: r.nameWithOwner,
@@ -214,17 +167,9 @@ export function normalizeGraphql(
     openIssues: r.openIssues.totalCount,
     closedIssues: r.closedIssues.totalCount,
     pullRequests: r.pullRequests.totalCount,
-    commit: commit
-      ? {
-          total: commit.history.totalCount,
-          recent: commit.recent.totalCount,
-          date: commit.committedDate
-        }
-      : null,
     releases: {
       totalCount: r.releases.totalCount,
-      nodes: r.releases.nodes,
-      hasNextPage: r.releases.pageInfo?.hasNextPage
+      nodes: null
     }
   }
 }

@@ -31,10 +31,10 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/node": "24.19.4",
+    "@types/node": "26.6.11",
     "@types/semver": "7.8.0",
     "@types/spdx-expression-parse": "4.0.0",
     "prettier": "3.10.1",
-    "typescript": "5.9.3"
+    "typescript": "7.0.2"
   }
 }
