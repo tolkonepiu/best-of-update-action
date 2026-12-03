@@ -1,24 +1,24 @@
 {
-  $schema: "https://docs.renovatebot.com/renovate-schema.json",
-  extends: ["config:best-practices", ":pinVersions"],
+  $schema: 'https://docs.renovatebot.com/renovate-schema.json',
+  extends: ['config:best-practices', ':pinVersions'],
   dependencyDashboard: {
-    enabled: false,
+    enabled: false
   },
   packageRules: [
     {
-      matchManagers: ["npm"],
-      matchDepTypes: ["dependencies"],
-      bumpVersion: "patch",
+      matchManagers: ['npm'],
+      matchDepTypes: ['dependencies'],
+      bumpVersion: 'patch'
     },
     {
       matchUpdateTypes: [
-        "minor",
-        "patch",
-        "pin",
-        "digest",
-        "lockFileMaintenance",
+        'minor',
+        'patch',
+        'pin',
+        'digest',
+        'lockFileMaintenance'
       ],
-      automerge: true,
-    },
-  ],
+      automerge: true
+    }
+  ]
 }
