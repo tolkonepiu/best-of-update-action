@@ -1,0 +1,45 @@
+name: Best-of update
+description: Generate a best-of list, filtered updates, and CSV history with GitHub metadata
+author: best-of-lists contributors
+branding:
+  icon: award
+  color: blue
+inputs:
+  github_key:
+    description: GitHub token for repository metadata (defaults to github.token)
+    required: false
+    default: ${{ github.token }}
+  projects_file:
+    description: Projects YAML path, relative to the checked-out repository
+    required: false
+    default: projects.yaml
+outputs:
+  output_file:
+    description: Generated main Markdown path
+    value: ${{ steps.generate.outputs.output_file }}
+  history_file:
+    description: Generated CSV snapshot path
+    value: ${{ steps.generate.outputs.history_file }}
+  updates_file:
+    description: Generated last-updates Markdown path
+    value: ${{ steps.generate.outputs.updates_file }}
+  project_count:
+    description: Number of projects passing the filters
+    value: ${{ steps.generate.outputs.project_count }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v6
+      with:
+        node-version: '24'
+        package-manager-cache: false
+    - shell: bash
+      working-directory: ${{ github.action_path }}
+      run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+    - id: generate
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        INPUT_GITHUB_KEY: ${{ inputs.github_key }}
+        INPUT_PROJECTS_FILE: ${{ inputs.projects_file }}
+      run: node "$GITHUB_ACTION_PATH/src/index.ts"

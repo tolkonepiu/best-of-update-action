@@ -1,1 +1,227 @@
-# best-of-update-action
+# Best-of update action
+
+A TypeScript GitHub Action for generating ranked project lists, recent updates,
+and CSV history.
+
+The composite action sets up Node 24, installs locked production dependencies
+in `github.action_path`, and runs the TypeScript sources directly. Generation
+targets the checked-out workspace; no committed `dist/` folder is required.
+Dependency installation requires access to npm. Node 24 remains on `PATH` for
+subsequent steps in the job.
+
+Based on the [best-of-generator](https://github.com/best-of-lists/best-of-generator)
+and [best-of-update-action](https://github.com/best-of-lists/best-of-update-action)
+projects.
+
+## Usage
+
+```yaml
+name: Update best-of list
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * 1'
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: tolkonepiu/best-of-update-action@main # Pin a reviewed commit SHA.
+        with:
+          github_key: ${{ github.token }}
+          projects_file: projects.yaml
+      - uses: actions/upload-artifact@v7
+        with:
+          name: generated-list
+          path: |
+            README.md
+            latest-changes.md
+            history/
+```
+
+The action generates files only. It does **not** commit, push, create pull
+requests, or publish releases. Add those steps separately, after generation
+succeeds, with the permissions they require. Do not run untrusted pull-request
+configuration with repository secrets through `pull_request_target`.
+
+### Inputs
+
+| Input | Default | Description |
+|---|---|---|
+| `github_key` | `${{ github.token }}` | Token for GitHub metadata |
+| `projects_file` | `projects.yaml` | YAML path relative to the checkout root |
+
+Projects with a `github_id` require a token for GitHub metadata collection.
+Unavailable metrics remain unknown; authentication and rate-limit errors are
+not treated as success.
+Authenticated follow-up requests use GitHub's canonical repository name after
+renames; HTTP redirects remain blocked.
+
+### Outputs and generated files
+
+| Output | Description |
+|---|---|
+| `output_file` | Main Markdown path; defaults to `README.md` |
+| `updates_file` | `latest-changes.md`, next to the main Markdown file |
+| `history_file` | Today's CSV path, or an empty string when history is disabled |
+| `project_count` | Visible entries, including group headings and children |
+
+By default, history contains `YYYY-MM-DD_projects.csv` and
+`YYYY-MM-DD_changes.md`. The latest snapshot not later than the run date is used
+for comparison. Repeated runs on the same UTC day replace that day's files;
+older snapshots are not rewritten.
+
+CSV snapshots keep all processed entries with their `show` status for auditing.
+Ordinary filtered entries appear in collapsed sections in the main Markdown,
+but not in `latest-changes.md` or dated changes. Missing or GitHub-blocked
+repositories are excluded from all Markdown. CSV files are machine data:
+import text columns as text when opening them in spreadsheet software.
+
+## Project configuration
+
+```yaml
+configuration:
+  min_projectrank: 10
+  min_stars: 100
+  require_license: true
+  allowed_licenses: [MIT, Apache-2.0]
+  markdown_header_file: config/header.md
+  markdown_footer_file: config/footer.md
+categories:
+  - category: tools
+    title: Tools
+labels:
+  - label: typescript
+    name: TypeScript
+    description: Written in TypeScript
+projects:
+  - name: Example
+    github_id: owner/repository
+    category: tools
+    labels: [typescript]
+    description: A useful project
+    npm_id: '@scope/package'
+    # Optional, manually verified licensing information:
+    license: MIT OR Apache-2.0
+    license_url: https://github.com/owner/repository/blob/main/LICENSE
+    license_scope: root package only
+    license_note: Bundled components may have separate terms
+```
+
+`projects` must be an array; an empty array is valid. Project names must be
+unique and are the identity keys used in history. GitHub IDs must be
+`owner/repo`, not URLs. Category and label references must be declared.
+Entries without a category belong to `others`.
+Unknown project keys are rejected; place custom data inside `metadata`.
+
+Groups use `group: true` and a `group_id`. Children are entries with the same
+case-insensitive `group_id`, or nested `projects` entries.
+
+### Options
+
+Unknown configuration keys and invalid values are errors. See
+[`src/config.ts`](src/config.ts) for configuration loading and defaults.
+
+| Options | Defaults |
+|---|---|
+| `min_projectrank`, `min_stars`, `min_description_length` | 10, 100, 10 |
+| `require_license`, `require_repo`, `require_homepage` | true, false, true |
+| `project_inactive_months`, `project_dead_months`, `project_new_months` | 6, 12, 6 |
+| `allowed_licenses` | Built-in list of 14 licenses; `[all]` allows any |
+| `output_file`, `projects_history_folder` | `README.md`, `history`; null disables history |
+| `sort_by`, `max_trending_projects` | `projectrank` (or `star_count`), 5 |
+| `max_description_length`, `ascii_description` | 55, true |
+| `generate_install_hints`, `generate_toc`, `generate_legend` | true |
+| `category_heading`, `hide_empty_categories` | `simple` (or `robust`), false |
+| `hide_project_license`, `hide_license_risk` | false |
+| `show_labels_in_legend` | true |
+| `output_generator` | Only `markdown-list` |
+| `markdown_header_file`, `markdown_footer_file` | Not set |
+
+Zero month windows disable their age checks. Calculated ranks never fall below
+zero. Filters apply equally to main entries, group
+children, and recent changes. `show: true` does not bypass them. Resources have
+rank zero and must also meet the configured filters.
+
+Header and footer files are trusted user Markdown. Supported placeholders:
+`{project_count}`, `{category_count}`, and `{stars_count}`. Their content is not
+automatically rewritten, including any shortened URLs you put there.
+
+Paths are relative to the checkout root. Paths and symlinks must not escape
+that root, and generated files must not overwrite input files or one another.
+
+### Metadata and licensing
+
+GitHub is the only supported source-control service. Package integrations cover
+npm, PyPI, Cargo, Conda, Docker Hub, and Greasy Fork. Maven and Go provide links
+and installation hints without remote download statistics.
+
+Provider-specific `*_dependent_project_count` fields and release timestamps for
+PyPI, Cargo, Maven, and Go are manual-only metrics. Maven and Go URLs are optional
+manual overrides; default links are generated when rendering.
+
+Legacy `docs_url`, `license_info`, `helm_*`, `brew_*`, `apt_*`, `yum_*`, `snap_*`,
+`dnf_*`, `yay_*`, `github_latest_release_published_at`, and
+`greasy_fork_latest_release_published_at` fields are accepted for compatibility
+and CSV storage, but are not collected or rendered.
+
+License badges link to the project's collected or explicitly supplied license
+file URL; without one, the label is plain text. Labels use `Unlicensed`,
+`Unknown`, or `Custom` for absent, unclear, or custom terms respectively.
+SPDX identifiers and expressions retain their meaning:
+
+- `AND` requires every branch to be allowed.
+- `OR` requires at least one allowed branch.
+- `WITH` requires explicit approval of the exception-bearing expression.
+
+`NOASSERTION`, custom terms, and no detected license are distinct states.
+Multiple license files do not establish an `AND` or `OR` relationship.
+Use verified `license`, `license_scope`, `license_note`, and `license_url`
+values for component-specific terms. Vague names such as `GPL` or `BSD` are
+not expanded into guessed versions.
+
+`require_license: false` does not bypass an allowlist for a supplied license.
+`allowed_licenses: [all]` does not bypass `require_license`.
+
+## Project rank
+
+Project rank is an activity/popularity heuristic, not a quality guarantee.
+The calculation is implemented in [`src/projects.ts`](src/projects.ts).
+
+The score starts at zero and receives these bonuses:
+
+| Condition | Points |
+|---|---|
+| Both a homepage and description are present | +1 |
+| A GitHub URL is present | +1 |
+| A license is present | +1 |
+| The license passes the built-in permissive-license check in [`src/licenses.ts`](src/licenses.ts) | +1 |
+| More than one release | +1 |
+| The latest stable release number is valid, normalized SemVer | +1 |
+| The latest stable release was published less than 6 months ago | +1 |
+| The project was updated less than 3 months ago | +1 |
+| The project was created at least 6 months ago | +1 |
+
+Each positive metric `n` then contributes `roundHalfEven(ln(n) / divisor) + offset`.
+`ln` is the natural logarithm; exact half ties round to the nearest even integer.
+
+| Metric | Divisor | Offset | Contribution when exactly zero |
+|---|---|---|---|
+| `dependent_project_count` | 1.5 | 0 | 0 |
+| `fork_count` | 2 | 0 | 0 |
+| `contributor_count`, `commit_count` | 2 | -1 | 0 |
+| `star_count`, `watchers_count`, `greasy_fork_fan_score`, `closed_issue_count`, `monthly_downloads` | 2 | -1 | -1 |
+| `recent_commit_count` | 1.5 | -1 | -1 |
+
+Unknown metrics contribute nothing; they are not treated as measured zeros.
+Age checks use UTC calendar-month differences, not fixed numbers of days.
+The final calculated score is clamped to zero. A manually supplied `projectrank`
+is a floor: the larger of that value and the calculated score is used.
+Entries marked `resource: true` always have rank zero. Group metrics are
+aggregated before calculating the group's rank.
+
+## License
+
+[MIT](LICENSE).

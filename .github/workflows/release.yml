@@ -1,0 +1,32 @@
+name: Tag package version
+on:
+  push:
+    branches: [main]
+    paths: [package.json]
+permissions:
+  contents: write
+concurrency:
+  group: release-tags
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          fetch-tags: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: Push immutable version tag
+        id: version
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: node scripts/release.ts
+      - name: Update major and minor tags
+        if: steps.version.outputs.aliases == 'true'
+        uses: vweevers/additional-tags-action@v2
