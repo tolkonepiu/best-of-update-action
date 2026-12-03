@@ -1,0 +1,97 @@
+import { parseDocument as parseYaml } from 'yaml'
+import { z } from 'zod'
+import {
+  categorySchema,
+  configurationSchema,
+  labelSchema
+} from './schemas/configuration.ts'
+import { createProjectSchemas } from './schemas/project.ts'
+import { providerDefinitions } from './providers/index.ts'
+import type { ProviderDefinitions } from './providers/types.ts'
+import type { Project, ProjectDocument, ProjectDocumentFor } from './model.ts'
+
+export const defaultConfig = configurationSchema.parse({})
+
+function createDocumentSchema(registry: ProviderDefinitions) {
+  return z.strictObject({
+    configuration: configurationSchema.prefault({}),
+    projects: createProjectSchemas(registry).projects,
+    categories: z.array(categorySchema).default([]),
+    labels: z.array(labelSchema).default([])
+  })
+}
+
+function assertUnique(values: string[], kind: string): void {
+  const seen = new Set<string>()
+  for (const value of values) {
+    if (seen.has(value)) throw new Error(`Duplicate ${kind} ID: ${value}`)
+    seen.add(value)
+  }
+}
+
+export function parseDocument(text: string): ProjectDocument
+export function parseDocument<const D extends ProviderDefinitions>(
+  text: string,
+  registry: D
+): ProjectDocumentFor<D>
+export function parseDocument(
+  text: string,
+  registry: ProviderDefinitions = providerDefinitions
+) {
+  const yaml = parseYaml(text, { uniqueKeys: true })
+  if (yaml.errors.length) {
+    throw new Error(
+      `Invalid YAML: ${yaml.errors.map((error) => error.message).join('; ')}`
+    )
+  }
+  const document = createDocumentSchema(registry).parse(
+    yaml.toJS({ maxAliasCount: 100 })
+  )
+  const { projects, categories, labels } = document
+  assertUnique(
+    categories.map((category) => category.category),
+    'categories'
+  )
+  assertUnique(
+    labels.map((label) => label.label),
+    'labels'
+  )
+  if (!categories.some((category) => category.category === 'others')) {
+    categories.push({ category: 'others', title: 'Others' })
+  }
+  const names = new Set<string>()
+  const groups = new Set<string>()
+  const all: Project[] = []
+  function collect(items: Project[]): void {
+    for (const project of items) {
+      if (names.has(project.name))
+        throw new Error(`Duplicate project name: ${project.name}`)
+      names.add(project.name)
+      all.push(project)
+      if (project.group) {
+        if (!project.group_id)
+          throw new Error(`Group ${project.name} requires group_id`)
+        const id = project.group_id.toLowerCase()
+        if (groups.has(id))
+          throw new Error(`Duplicate group ID: ${project.group_id}`)
+        groups.add(id)
+      }
+      collect(project.projects ?? [])
+    }
+  }
+  collect(projects)
+  for (const project of all) {
+    if (project.group_id && !groups.has(project.group_id.toLowerCase()))
+      throw new Error(`Missing group: ${project.group_id}`)
+    if (
+      project.category &&
+      !categories.some((category) => category.category === project.category)
+    )
+      throw new Error(`Unknown category: ${project.category}`)
+    for (const label of project.labels ?? []) {
+      if (!labels.some((entry) => entry.label === label))
+        throw new Error(`Unknown label: ${label}`)
+    }
+  }
+  return document
+}
