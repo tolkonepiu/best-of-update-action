@@ -16,7 +16,7 @@ import {
   monthsForRate
 } from '../metadata.ts'
 import {
-  commitCountsGraphqlSchema,
+  commitsSchema,
   contributorsSchema,
   contributorsOverflowSchema,
   coreGraphqlSchema,
@@ -120,13 +120,6 @@ const coreQuery = `query($owner:String!,$repo:String!){
     releases(first:1){totalCount}
   }
 }`
-const commitCountsQuery = `query($owner:String!,$repo:String!,$since:GitTimestamp!){
-  repository(owner:$owner,name:$repo){
-    defaultBranchRef{target{... on Commit{
-      committedDate history{totalCount} recent:history(since:$since){totalCount}
-    }}}
-  }
-}`
 
 // Rate-limit waits beyond this are not worth holding a scheduled job for.
 const MAX_RATE_LIMIT_RETRIES = 2
@@ -191,7 +184,11 @@ function linkPage(
 
 // A per_page=1 listing exposes its total as the number of the last page.
 function listCount(response: ApiResponse<unknown[]>): number {
-  return linkPage(response.link, 'last') ?? response.data.length
+  const last = linkPage(response.link, 'last')
+  if (last !== undefined) return last
+  if (linkPage(response.link, 'next') !== undefined)
+    throw new Error('Incomplete GitHub count pagination')
+  return response.data.length
 }
 
 function checkGraphql(raw: unknown): void {
@@ -352,22 +349,26 @@ export class GitHubProvider {
     )
     const result = normalizeGraphql({ data: { repository: r } })
     if (r.defaultBranchRef?.target) {
-      const counts = (
-        await this.request(
-          id,
-          'POST /graphql',
-          { query: commitCountsQuery, variables: { ...canonical, since } },
-          commitCountsGraphqlSchema,
-          'commit counts'
-        )
-      ).data.data.repository.defaultBranchRef?.target
-      result.commit = counts
-        ? {
-            date: counts.committedDate,
-            total: counts.history.totalCount,
-            recent: counts.recent.totalCount
-          }
-        : null
+      const commits = 'GET /repos/{owner}/{repo}/commits'
+      const all = await this.request(
+        id,
+        commits,
+        { ...canonical, per_page: 1 },
+        commitsSchema,
+        'commits'
+      )
+      const recent = await this.request(
+        id,
+        commits,
+        { ...canonical, per_page: 1, since },
+        commitsSchema,
+        'commits'
+      )
+      result.commit = {
+        date: r.defaultBranchRef.target.committedDate,
+        total: listCount(all),
+        recent: listCount(recent)
+      }
     }
     result.releases = releases
     result.licenseUrl = await this.collectLicenseUrl(id, canonical)

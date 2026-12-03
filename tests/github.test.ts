@@ -56,7 +56,6 @@ function fixture(
   options: {
     repo?: ReturnType<typeof repository>
     releases?: unknown
-    counts?: unknown
     calls?: string[]
     handle?: Handler
   } = {}
@@ -75,29 +74,7 @@ function fixture(
         query: string
         variables: { owner: string; repo: string; since?: string }
       }
-      assert.doesNotMatch(body.query, /releaseAssets/)
-      if (body.query.includes('history')) {
-        assert.match(body.variables.since!, /^2026-09/)
-        assert.equal(
-          `${body.variables.owner}/${body.variables.repo}`,
-          repo.nameWithOwner ?? 'owner/repo'
-        )
-        return Response.json(
-          options.counts ?? {
-            data: {
-              repository: {
-                defaultBranchRef: {
-                  target: {
-                    committedDate,
-                    history: { totalCount: 80 },
-                    recent: { totalCount: 16 }
-                  }
-                }
-              }
-            }
-          }
-        )
-      }
+      assert.doesNotMatch(body.query, /history|releaseAssets/)
       assert.equal(body.variables.since, undefined)
       return Response.json({
         data: {
@@ -116,6 +93,21 @@ function fixture(
     }
     if (url.pathname.endsWith('/releases'))
       return Response.json(options.releases ?? restReleases)
+    if (url.pathname.endsWith('/commits')) {
+      assert.equal(url.searchParams.get('per_page'), '1')
+      if (url.searchParams.has('since'))
+        assert.equal(url.searchParams.get('since'), '2026-09-04T00:00:00.000Z')
+      return Response.json(
+        [{ commit: { committer: { date: committedDate } } }],
+        {
+          headers: link(
+            url.pathname,
+            url.searchParams.has('since') ? 16 : 80,
+            'last'
+          )
+        }
+      )
+    }
     throw new Error(`Unexpected fixture request ${url.pathname}`)
   }
 }
@@ -164,7 +156,7 @@ test('deterministic core and REST requests preserve maxima, zeros, licenses, ran
     ).license,
     'MIT'
   )
-  assert.equal(calls.length, 5)
+  assert.equal(calls.length, 6)
   assert.equal(calculateProjectRank(result, now), 14)
   assert.deepEqual(input, original)
 })
@@ -209,7 +201,7 @@ test('actual license file evidence is cached, explicit URLs win, NOASSERTION rem
   )
   assert.equal(explicit.license_url, 'https://example.org/custom')
   assert.equal(explicit.license, 'Apache-2.0')
-  assert.equal(calls.length, 5)
+  assert.equal(calls.length, 6)
 })
 
 test('optional license 404 never quarantines a repository', async () => {
@@ -353,7 +345,7 @@ test('empty releases prove a real zero', async () => {
   assert.equal(result.github_release_downloads, 0)
   assert.equal(result.monthly_downloads, undefined)
   assert.equal(result.release_count, 0)
-  assert.equal(calls.length, 4)
+  assert.equal(calls.length, 5)
 })
 
 test('GraphQL release totals retain completeness evidence while REST can observe newer releases', async () => {
@@ -376,81 +368,74 @@ test('GraphQL release totals retain completeness evidence while REST can observe
   assert.equal(newer.monthly_downloads, 30)
 })
 
-test('separate commit counts validate selected dates and counts without merging partial data', async () => {
-  for (const target of [
+test('REST commit listings validate selected dates and shapes without merging partial data', async () => {
+  for (const body of [
     {},
-    {
-      committedDate,
-      history: { totalCount: '80' },
-      recent: { totalCount: 16 }
-    },
-    { committedDate, history: { totalCount: 80 }, recent: { totalCount: -1 } },
-    {
-      committedDate: 'bad',
-      history: { totalCount: 80 },
-      recent: { totalCount: 16 }
-    },
-    { committedDate, history: { totalCount: 80 } }
+    [null],
+    ['bad'],
+    [{ commit: [] }],
+    [{ commit: { committer: 'bad' } }],
+    [{ commit: { committer: { date: 'bad' } } }],
+    [{ commit: { committer: { date: 123 } } }]
   ]) {
     const input = { ...project, commit_count: 7 }
     await assert.rejects(
       provider({
         fetch: fixture({
-          counts: {
-            data: { repository: { defaultBranchRef: { target } } }
-          }
+          handle: (url) =>
+            url.pathname.endsWith('/commits') ? Response.json(body) : undefined
         })
       }).enrich(input, now),
-      /Invalid GitHub commit counts/
+      /Invalid GitHub commits/
     )
     assert.equal(input.commit_count, 7)
   }
-  for (const counts of [
-    {},
-    { data: { repository: {} } },
-    {
-      data: { repository: { defaultBranchRef: null } },
-      errors: [{ type: 'FORBIDDEN' }]
-    }
-  ])
-    await assert.rejects(
-      provider({ fetch: fixture({ counts }) }).enrich(project, now),
-      /Invalid GitHub commit counts/
-    )
 })
 
-test('separate commit counts preserve real zeros, fresh dates and nullable branches', async () => {
+test('REST counts preserve zero, single entries, numeric totals and core commit date', async () => {
   const freshDate = '2026-12-02T00:00:00Z'
-  const result = await provider({
-    fetch: fixture({
-      counts: {
-        data: {
-          repository: {
-            defaultBranchRef: {
-              target: {
-                committedDate: freshDate,
-                history: { totalCount: 0 },
-                recent: { totalCount: 0 }
-              }
-            }
-          }
-        }
-      }
-    })
-  }).enrich(project, now)
-  assert.equal(result.commit_count, 0)
-  assert.equal(result.recent_commit_count, 0)
-  assert.equal(result.last_commit_pushed_at, freshDate)
-  for (const defaultBranchRef of [null, { target: null }]) {
-    const unknown = await provider({
+  for (const [body, headers, count] of [
+    [[], {}, 0],
+    [[{}], {}, 1],
+    [[{}], link('/repos/owner/repo/commits', 1234, 'last'), 1234]
+  ] as const) {
+    const result = await provider({
       fetch: fixture({
-        counts: {
-          data: { repository: { defaultBranchRef } }
-        }
+        repo: repository({
+          defaultBranchRef: { target: { committedDate: freshDate } }
+        }),
+        handle: (url) =>
+          url.pathname.endsWith('/commits')
+            ? Response.json(body, { headers })
+            : undefined
       })
     }).enrich(project, now)
-    assert.equal(unknown.commit_count, undefined)
-    assert.equal(unknown.recent_commit_count, undefined)
+    assert.equal(result.commit_count, count)
+    assert.equal(result.recent_commit_count, count)
+    assert.equal(result.last_commit_pushed_at, freshDate)
+  }
+})
+
+test('per_page=1 counts reject invalid or unproven pagination totals', async () => {
+  for (const path of ['commits', 'contributors']) {
+    for (const headers of [
+      link(`/repos/owner/repo/${path}`, 2),
+      ...['0', '-1', '1.5', 'bad', '9007199254740992'].map((page) => ({
+        link: `<https://api.github.com/repos/owner/repo/${path}?page=${page}>; rel="last"`
+      }))
+    ]) {
+      await assert.rejects(
+        provider({
+          fetch: fixture({
+            handle: (url) =>
+              url.pathname.endsWith(`/${path}`)
+                ? Response.json([{}], { headers })
+                : undefined
+          })
+        }).enrich(project, now),
+        /GitHub.*pagination/
+      )
+    }
   }
 })
 
@@ -466,8 +451,12 @@ for (const failure of [500, 502, 503, 504, 'transport', 'exhausted'] as const) {
       {
         fetch: fixture({
           calls,
-          handle: (_url, init) => {
-            if (!String(init?.body).includes('history')) return undefined
+          handle: (url) => {
+            if (
+              !url.pathname.endsWith('/commits') ||
+              !url.searchParams.has('since')
+            )
+              return undefined
             attempts++
             if (attempts > 1 && failure !== 'exhausted') return undefined
             if (failure === 'transport') throw new TypeError('fetch failed')
@@ -492,10 +481,7 @@ for (const failure of [500, 502, 503, 504, 'transport', 'exhausted'] as const) {
     const pending = source.enrich(input, now)
     const checked =
       failure === 'exhausted'
-        ? assert.rejects(
-            pending,
-            /GitHub commit counts request failed.*HTTP 503/
-          )
+        ? assert.rejects(pending, /GitHub commits request failed.*HTTP 503/)
         : pending.then((result) => {
             assert.equal(result.commit_count, 80)
             assert.equal(result.recent_commit_count, 16)
@@ -521,11 +507,23 @@ for (const failure of [500, 502, 503, 504, 'transport', 'exhausted'] as const) {
     assert.equal(done, true)
     await checked
     assert.equal(attempts, failure === 'exhausted' ? 4 : 2)
-    assert.equal(
-      calls.filter((call) => call === '/graphql').length,
-      1 + attempts
-    )
+    assert.equal(calls.filter((call) => call === '/graphql').length, 1)
     assert.equal(calls.filter((call) => call.includes('/releases?')).length, 1)
+    assert.equal(
+      calls.filter((call) => call.endsWith('/commits?per_page=1')).length,
+      1
+    )
+    assert.equal(
+      calls.filter(
+        (call) => call.includes('/commits?') && call.includes('since=')
+      ).length,
+      attempts
+    )
+    for (const route of ['license', 'contributors'])
+      assert.equal(
+        calls.filter((call) => call.includes(`/${route}`)).length,
+        failure === 'exhausted' ? 0 : 1
+      )
     assert.deepEqual(input, before)
   })
 }
@@ -574,25 +572,25 @@ test('canonical identities route every followup without mutating the YAML identi
 })
 
 test('null branches skip commit routes; malformed core or later REST failures never merge partial data', async () => {
-  const calls: string[] = []
-  const result = await provider({
-    fetch: fixture({ repo: repository({ defaultBranchRef: null }), calls })
-  }).enrich(project, now)
-  assert.equal(result.commit_count, undefined)
-  assert.ok(!calls.some((call) => call.includes('/commits')))
-  assert.equal(calls.filter((call) => call === '/graphql').length, 1)
-  for (const target of ['core', 'releases', 'counts']) {
+  for (const defaultBranchRef of [null, { target: null }]) {
+    const calls: string[] = []
+    const result = await provider({
+      fetch: fixture({ repo: repository({ defaultBranchRef }), calls })
+    }).enrich(project, now)
+    assert.equal(result.commit_count, undefined)
+    assert.ok(!calls.some((call) => call.includes('/commits')))
+    assert.equal(calls.filter((call) => call === '/graphql').length, 1)
+  }
+  for (const target of ['core', 'releases', 'commits']) {
     const input = { ...project, star_count: 999 }
     const before = structuredClone(input)
     await assert.rejects(
       provider({
         fetch: fixture({
-          handle: (url, init) => {
+          handle: (url) => {
             if (target === 'core' && url.pathname === '/graphql')
               return Response.json({ data: { repository: {} } })
             if (url.pathname.endsWith(`/${target}`))
-              return Response.json({}, { status: 502 })
-            if (target === 'counts' && String(init?.body).includes('history'))
               return Response.json({}, { status: 502 })
             return undefined
           }
@@ -892,7 +890,7 @@ test('primary rate limits wait for reset and recover; long waits fail', async ()
     })
   }).enrich(project, now)
   assert.equal(result.commit_count, 80)
-  assert.equal(graphql, 3)
+  assert.equal(graphql, 2)
   assert.match(warnings[0], /primary rate limit on POST \/graphql/)
   let calls = 0
   await assert.rejects(
