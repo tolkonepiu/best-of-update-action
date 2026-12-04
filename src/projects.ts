@@ -123,7 +123,7 @@ const dates = [
 ] as const
 
 function eligible(project: Project, config: Config, now: Date): boolean {
-  if (!project.name || project.ignore || project.show === false) return false
+  if (project.ignore || project.show === false) return false
   if (config.hide_archived && project.archived === true) return false
   if ((project.description?.length ?? 0) < config.min_description_length)
     return false
@@ -133,9 +133,6 @@ function eligible(project: Project, config: Config, now: Date): boolean {
   )
     return false
   if ((project.star_count ?? 0) < config.min_stars) return false
-  if (config.require_homepage && !project.homepage) return false
-  if (config.require_repo && !(project.github_id || project.github_url))
-    return false
   const license = normalizeLicense(project.license, project.license_url)
   if (
     config.require_license &&

@@ -47,7 +47,14 @@ test('definitions expose deterministic collection order and shared ID selection'
   )
   assert.equal(
     providers.every(
-      (provider) => !provider.presentation.select({ name: 'manual' }).id
+      (provider) =>
+        Boolean(
+          provider.presentation.select({
+            github_id: 'example/manual',
+            name: 'manual'
+          }).id
+        ) ===
+        (provider.id === 'github')
     ),
     true
   )
@@ -55,10 +62,14 @@ test('definitions expose deterministic collection order and shared ID selection'
     providers
       .filter(
         (provider) =>
-          provider.presentation.select({ name: 'npm', npm_id: 'test' }).id
+          provider.presentation.select({
+            github_id: 'example/npm',
+            name: 'npm',
+            npm_id: 'test'
+          }).id
       )
       .map((provider) => provider.id),
-    ['npm']
+    ['github', 'npm']
   )
 })
 
@@ -93,7 +104,7 @@ test('scoped npm ID encoded at fixed origins; package license never overrides Gi
         return Response.json(
           String(input).includes('downloads')
             ? { downloads: 0 }
-            : { description: 'long description', license: 'MIT' }
+            : { name: 'test', description: 'long description', license: 'MIT' }
         )
       }
     }
@@ -108,6 +119,80 @@ test('scoped npm ID encoded at fixed origins; package license never overrides Gi
   )
 })
 
+for (const source of [
+  'npm',
+  'pypi',
+  'cargo',
+  'conda',
+  'dockerhub',
+  'greasy_fork'
+] as const) {
+  test(`${source} ignores remote description/homepage/license and preserves project metadata`, async () => {
+    for (const fields of [
+      { homepage: 'https://registry.example.org', license: 'Apache-2.0' },
+      { homepage: {}, license: ['unused'] }
+    ]) {
+      const description =
+        typeof fields.homepage === 'string'
+          ? 'Ignored registry description'
+          : { unused: 'malformed description' }
+      const info = {
+        ...fields,
+        name: 'test',
+        description,
+        summary: description,
+        home_page: fields.homepage,
+        license_expression: fields.license
+      }
+      const payload = {
+        npm: {
+          ...info,
+          'dist-tags': { latest: '1.0.0' },
+          versions: { '1.0.0': info }
+        },
+        pypi: { info },
+        cargo: { crate: info, versions: [{ license: fields.license }] },
+        conda: info,
+        dockerhub: info,
+        greasy_fork: info
+      }[source]
+      for (const githubMetadata of [
+        {},
+        { description: 'Manual' },
+        {
+          description: 'GitHub',
+          homepage: 'https://github-homepage.example.org',
+          license: 'MIT',
+          license_url: 'https://github.com/example/test/blob/main/LICENSE'
+        }
+      ]) {
+        const project: Project = {
+          github_id: 'example/test',
+          [`${source}_id`]: source === 'greasy_fork' ? '123' : 'test',
+          ...githubMetadata
+        }
+        const original = structuredClone(project)
+        const result = await enrichPackages(project, now, {
+          fetch: async (input) => {
+            const url = String(input)
+            assert.ok(!url.startsWith('https://pypi.org/pypi/'))
+            if (url.includes('/downloads/'))
+              return Response.json({ downloads: 0 })
+            if (url.includes('pypistats'))
+              return Response.json({ data: { last_month: 0 } })
+            return Response.json(payload)
+          }
+        })
+        assert.equal(result.homepage, project.homepage)
+        assert.equal(result.license, project.license)
+        assert.equal(result.license_url, project.license_url)
+        assert.equal(result.description, project.description)
+        assert.deepEqual(project, original)
+      }
+    }
+  })
+}
+
 for (const [id, normalized] of [
   ['Django', 'django'],
   ['Foo__bar.BAZ', 'foo-bar-baz'],
@@ -118,6 +203,7 @@ for (const [id, normalized] of [
     const warnings: string[] = []
     const project: Project = {
       name: id,
+      github_id: `example/${id}`,
       pypi_id: id,
       pypi_monthly_downloads: 2,
       monthly_downloads: 7,
@@ -129,15 +215,12 @@ for (const [id, normalized] of [
       fetch: async (input) => {
         const url = String(input)
         urls.push(url)
-        if (url === `https://pypi.org/pypi/${id}/json`)
-          return Response.json({ info: {} })
         if (url === `https://pypistats.org/api/packages/${normalized}/recent`)
           return Response.json({ data: { last_month: 20 } })
         return new Response(null, { status: 404 })
       }
     })
     assert.deepEqual(urls, [
-      `https://pypi.org/pypi/${id}/json`,
       `https://pypistats.org/api/packages/${normalized}/recent`
     ])
     assert.equal(result.pypi_id, id)
@@ -155,16 +238,16 @@ test('source accumulation adds once and retains manual base across repeat enrich
       if (url.includes('npmjs.org/downloads'))
         return Response.json({ downloads: 30 })
       if (url.includes('registry.npmjs'))
-        return Response.json({ license: 'MIT' })
+        return Response.json({ name: 'test', license: 'MIT' })
       if (url.includes('pypistats'))
         return Response.json({ data: { last_month: 20 } })
-      if (url.includes('pypi.org')) return Response.json({ info: {} })
       return Response.json({ crate: { recent_downloads: 90 } })
     }
   }
   const first = await enrichPackages(
     {
       name: 'test',
+      github_id: 'example/test',
       npm_id: 'test',
       pypi_id: 'test',
       cargo_id: 'test',
@@ -174,7 +257,7 @@ test('source accumulation adds once and retains manual base across repeat enrich
     deps
   )
   assert.equal(first.monthly_downloads, 90)
-  assert.equal(first.license, 'MIT')
+  assert.equal(first.license, undefined)
   assert.equal((await enrichPackages(first, now, deps)).monthly_downloads, 90)
 })
 
@@ -182,6 +265,7 @@ test('Conda and Docker age averages, stars, Greasy Fork fan score, canonical Mav
   const p = await enrichPackages(
     {
       name: 'test',
+      github_id: 'example/test',
       conda_id: 'test',
       dockerhub_id: 'test',
       greasy_fork_id: '123',
@@ -195,19 +279,30 @@ test('Conda and Docker age averages, stars, Greasy Fork fan score, canonical Mav
         if (url.includes('anaconda'))
           return Response.json({
             created_at: '2026-09-03',
+            modified_at: '2026-10-01',
             files: [{ ndownloads: 90 }]
           })
         if (url.includes('docker'))
           return Response.json({
             date_registered: '2026-09-03',
+            last_updated: '2026-11-01',
             star_count: 3,
             pull_count: 60
           })
-        return Response.json({ fan_score: -2, total_installs: 0 })
+        return Response.json({
+          fan_score: -2,
+          total_installs: 0,
+          created_at: '2026-10-01',
+          code_updated_at: '2026-12-01'
+        })
       }
     }
   )
   assert.equal(p.monthly_downloads, 50)
+  assert.equal(p.created_at, '2026-09-03')
+  assert.equal(p.updated_at, '2026-12-01')
+  assert.equal(p.conda_latest_release_published_at, '2026-10-01')
+  assert.equal(p.dockerhub_latest_release_published_at, '2026-11-01')
   assert.equal(p.star_count, 3)
   assert.equal(p.greasy_fork_fan_score, -2)
   assert.equal(p.greasy_fork_total_installs, 0)
@@ -219,6 +314,7 @@ test('presentation-only Maven renders canonical encoded links and preserves manu
   for (const manual of [undefined, 'https://example.org/manual']) {
     const project: Project = {
       name: 'Maven',
+      github_id: 'example/maven',
       maven_id: 'a.b:c+d',
       maven_url: manual
     }
@@ -240,7 +336,10 @@ test('presentation-only Maven renders canonical encoded links and preserves manu
   }
   for (const id of ['a', 'a:b:c', ':b', 'a:', 'a:b/c', 'a:b?c']) {
     assert.throws(
-      () => parseDocument(`projects: [{name: Invalid, maven_id: "${id}"}]`),
+      () =>
+        parseDocument(
+          `projects: [{github_id: example/invalid, name: Invalid, maven_id: "${id}"}]`
+        ),
       /Invalid/
     )
     assert.equal(mavenDefinition.presentation.href(id), undefined)
@@ -254,7 +353,10 @@ test('Go presentation validates package IDs without generating stored URLs', () 
     'example.org/a?b'
   ])
     assert.throws(
-      () => parseDocument(`projects: [{name: Invalid, go_id: "${id}"}]`),
+      () =>
+        parseDocument(
+          `projects: [{github_id: example/invalid, name: Invalid, go_id: "${id}"}]`
+        ),
       /Invalid Go ID/
     )
 })
@@ -264,6 +366,7 @@ test('optional 404 warns without erasing measured/manual data', async () => {
   const p = await enrichPackages(
     {
       name: 'test',
+      github_id: 'example/test',
       npm_id: 'test',
       monthly_downloads: 123,
       npm_monthly_downloads: 12
@@ -282,16 +385,20 @@ test('optional 404 warns without erasing measured/manual data', async () => {
 test('429 bounded retries respect Retry-After then fail closed', async () => {
   let calls = 0
   await assert.rejects(
-    enrichPackages({ name: 'test', cargo_id: 'test' }, now, {
-      retries: 1,
-      fetch: async () => {
-        calls++
-        return new Response(null, {
-          status: 429,
-          headers: { 'retry-after': '0' }
-        })
+    enrichPackages(
+      { github_id: 'example/test', name: 'test', cargo_id: 'test' },
+      now,
+      {
+        retries: 1,
+        fetch: async () => {
+          calls++
+          return new Response(null, {
+            status: 429,
+            headers: { 'retry-after': '0' }
+          })
+        }
       }
-    }),
+    ),
     /429/
   )
   assert.equal(calls, 2)
@@ -300,7 +407,11 @@ test('429 bounded retries respect Retry-After then fail closed', async () => {
 for (const registry of ['npm', 'pypi', 'cargo']) {
   test(`${registry} 429 recovery uses fresh metrics instead of zero or old values`, async () => {
     const attempts = new Map<string, number>()
-    const project: Project = { name: 'test', monthly_downloads: 5 }
+    const project: Project = {
+      github_id: 'example/test',
+      name: 'test',
+      monthly_downloads: 5
+    }
     if (registry === 'npm') project.npm_id = 'test'
     if (registry === 'pypi') project.pypi_id = 'test'
     if (registry === 'cargo') project.cargo_id = 'test'
@@ -316,7 +427,6 @@ for (const registry of ['npm', 'pypi', 'cargo']) {
           })
         if (url.includes('pypistats'))
           return Response.json({ data: { last_month: 20 } })
-        if (url.includes('pypi.org')) return Response.json({ info: {} })
         if (url.includes('/downloads/')) return Response.json({ downloads: 20 })
         if (url.includes('crates.io'))
           return Response.json({ crate: { recent_downloads: 60 } })
@@ -330,40 +440,57 @@ for (const registry of ['npm', 'pypi', 'cargo']) {
 
 test('registry timeout propagates and arbitrary URLs are rejected before request', async () => {
   await assert.rejects(
-    enrichPackages({ name: 'test', cargo_id: 'https://evil.org/a' }, now),
+    enrichPackages(
+      {
+        github_id: 'example/test',
+        name: 'test',
+        cargo_id: 'https://evil.org/a'
+      },
+      now
+    ),
     /Invalid/
   )
   await assert.rejects(
-    enrichPackages({ name: 'test', cargo_id: 'test' }, now, {
-      timeoutMs: 5,
-      fetch: async (_input, init) =>
-        new Promise((_resolve, reject) => {
-          const timer = setTimeout(
-            () => reject(new Error('test watchdog')),
-            100
-          )
-          init?.signal?.addEventListener(
-            'abort',
-            () => {
-              clearTimeout(timer)
-              reject(init.signal!.reason)
-            },
-            { once: true }
-          )
-        })
-    }),
+    enrichPackages(
+      { github_id: 'example/test', name: 'test', cargo_id: 'test' },
+      now,
+      {
+        timeoutMs: 5,
+        fetch: async (_input, init) =>
+          new Promise((_resolve, reject) => {
+            const timer = setTimeout(
+              () => reject(new Error('test watchdog')),
+              100
+            )
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                clearTimeout(timer)
+                reject(init.signal!.reason)
+              },
+              { once: true }
+            )
+          })
+      }
+    ),
     /Metadata request failed/
   )
 })
 
 test('HTTP 200 null, array, garbage and invalid download metrics fail closed', async () => {
-  for (const body of [null, [], { garbage: true }]) {
-    await assert.rejects(
-      enrichPackages({ name: 'test', cargo_id: 'test' }, now, {
-        fetch: async () => Response.json(body)
-      }),
-      /Invalid/
-    )
+  for (const body of [null, [], {}, { garbage: true }]) {
+    for (const source of ['cargo', 'npm']) {
+      await assert.rejects(
+        enrichPackages(
+          { github_id: 'example/test', name: 'test', [`${source}_id`]: 'test' },
+          now,
+          {
+            fetch: async () => Response.json(body)
+          }
+        ),
+        /Invalid/
+      )
+    }
   }
   for (const body of [
     { garbage: true },
@@ -372,18 +499,22 @@ test('HTTP 200 null, array, garbage and invalid download metrics fail closed', a
     { downloads: null }
   ]) {
     await assert.rejects(
-      enrichPackages({ name: 'test', npm_id: 'test' }, now, {
-        fetch: async (input) =>
-          Response.json(
-            String(input).includes('/downloads/') ? body : { name: 'test' }
-          )
-      }),
+      enrichPackages(
+        { github_id: 'example/test', name: 'test', npm_id: 'test' },
+        now,
+        {
+          fetch: async (input) =>
+            Response.json(
+              String(input).includes('/downloads/') ? body : { name: 'test' }
+            )
+        }
+      ),
       /Invalid registry/
     )
   }
 })
 
-test('npm validates only selected version and selected timestamps, not unused legacy history', async () => {
+test('npm validates consumed timestamps and ignores versions and descriptions', async () => {
   const info = {
     name: 'test',
     'dist-tags': { latest: '2.0.0' },
@@ -404,46 +535,87 @@ test('npm validates only selected version and selected timestamps, not unused le
         String(input).includes('/downloads/') ? { downloads: 0 } : info
       )
   }
-  const p = await enrichPackages({ name: 'test', npm_id: 'test' }, now, deps)
-  assert.equal(p.description, 'Current package metadata')
-  assert.equal(p.license, 'MIT')
-  assert.equal(p.npm_latest_release_published_at, '2026-01-01')
-  const malformed = {
-    ...info,
-    versions: {
-      ...info.versions,
-      '2.0.0': { license: ['invalid selected shape'] }
-    }
-  }
-  await assert.rejects(
-    enrichPackages({ name: 'test', npm_id: 'test' }, now, {
-      fetch: async () => Response.json(malformed)
-    }),
-    /Invalid registry npm selected version/
+  const p = await enrichPackages(
+    { github_id: 'example/test', name: 'test', npm_id: 'test' },
+    now,
+    deps
   )
+  assert.equal(p.description, undefined)
+  assert.equal(p.license, undefined)
+  assert.equal(p.created_at, '2025-01-01')
+  assert.equal(p.updated_at, '2026-01-01')
+  assert.equal(p.npm_latest_release_published_at, '2026-01-01')
+  for (const time of [
+    { ...info.time, created: 'yesterday' },
+    { ...info.time, modified: {} },
+    { ...info.time, '2.0.0': ['invalid selected timestamp'] }
+  ]) {
+    await assert.rejects(
+      enrichPackages(
+        { github_id: 'example/test', name: 'test', npm_id: 'test' },
+        now,
+        { fetch: async () => Response.json({ ...info, time }) }
+      ),
+      /Invalid registry npm timestamp/
+    )
+  }
+  const ignored = await enrichPackages(
+    { github_id: 'example/test', npm_id: 'test', description: 'Short' },
+    now,
+    {
+      fetch: async (input) =>
+        Response.json(
+          String(input).includes('/downloads/')
+            ? { downloads: 0 }
+            : {
+                ...info,
+                versions: 'unused malformed versions',
+                description: {}
+              }
+        )
+    }
+  )
+  assert.equal(ignored.description, 'Short')
+  assert.equal(ignored.npm_latest_release_published_at, '2026-01-01')
 })
 
-test('Cargo validates consumed first version without rejecting unused historical versions', async () => {
-  const p = await enrichPackages({ name: 'test', cargo_id: 'test' }, now, {
-    fetch: async () =>
-      Response.json({
-        crate: { name: 'test', recent_downloads: 0 },
-        versions: [
-          { license: 'MIT' },
-          { license: ['unused legacy shape'] },
-          null
-        ]
-      })
-  })
-  assert.equal(p.license, 'MIT')
-  assert.equal(p.cargo_monthly_downloads, 0)
-  await assert.rejects(
-    enrichPackages({ name: 'test', cargo_id: 'test' }, now, {
+test('Cargo ignores unused version license metadata', async () => {
+  const p = await enrichPackages(
+    { github_id: 'example/test', name: 'test', cargo_id: 'test' },
+    now,
+    {
       fetch: async () =>
-        Response.json({ crate: { name: 'test' }, versions: [{ license: [] }] })
-    }),
-    /Invalid registry Cargo selected version/
+        Response.json({
+          crate: {
+            name: 'test',
+            recent_downloads: 0,
+            created_at: '2020-01-01',
+            updated_at: '2026-12-01'
+          },
+          versions: [
+            { license: 'MIT' },
+            { license: ['unused legacy shape'] },
+            null
+          ]
+        })
+    }
   )
+  assert.equal(p.license, undefined)
+  assert.equal(p.cargo_monthly_downloads, 0)
+  assert.equal(p.created_at, '2020-01-01')
+  assert.equal(p.updated_at, '2026-12-01')
+  const unused = await enrichPackages(
+    { github_id: 'example/test', name: 'test', cargo_id: 'test' },
+    now,
+    {
+      fetch: async () =>
+        Response.json({
+          crate: { name: 'test' },
+          versions: { unused: 'not consumed' }
+        })
+    }
+  )
+  assert.equal(unused.license, undefined)
 })
 
 test('Docker stars and monthly contributions stay sourcewise idempotent', async () => {
@@ -459,6 +631,7 @@ test('Docker stars and monthly contributions stay sourcewise idempotent', async 
   const first = await enrichPackages(
     {
       name: 'test',
+      github_id: 'example/test',
       dockerhub_id: 'test',
       star_count: 7,
       monthly_downloads: 10
@@ -485,7 +658,7 @@ test('npm IDs that are not valid package names are rejected before any request',
   ]) {
     let calls = 0
     await assert.rejects(
-      enrichPackages({ name: 'test', npm_id }, now, {
+      enrichPackages({ github_id: 'example/test', name: 'test', npm_id }, now, {
         fetch: async () => {
           calls++
           return Response.json({})

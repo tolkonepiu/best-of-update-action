@@ -89,10 +89,10 @@ configuration:
   min_stars: 0
   min_description_length: 0
   require_license: false
-  require_homepage: false
   project_dead_months: 0
 projects:
   - name: Example
+    github_id: example/project
     projectrank: 3
     dummy_id: example
     dummy_channel: alpha
@@ -117,7 +117,9 @@ test('one additional definition registers strict YAML fields and exact inferred 
     ['demo_date', "'2026-12-01'"]
   ]) {
     assert.throws(() =>
-      parseDocument(`projects: [{name: Example, ${field}: ${value}}]`)
+      parseDocument(
+        `projects: [{github_id: example/project, name: Example, ${field}: ${value}}]`
+      )
     )
   }
   const document = parseDocument(fixture, registry)
@@ -161,7 +163,11 @@ test('registered fake collector, monthly replacement, typed CSV and Markdown nee
   let project: DummyProject = document.projects[0]
   const context = createProviderContext('', {}, now)
   for (const provider of registry) {
-    if (provider.enrich && provider.presentation.select(project).id)
+    if (
+      provider.id !== 'github' &&
+      provider.enrich &&
+      provider.presentation.select(project).id
+    )
       project = await provider.enrich(project, context)
   }
   assert.equal(project.demo_signal, 42)
@@ -182,7 +188,7 @@ test('registered fake collector, monthly replacement, typed CSV and Markdown nee
   assert.equal(restored[0].dummy_channel, 'alpha')
   assert.equal(writeHistory(restored), csv)
   const markdown = renderList(document, restored, { now, registry })
-  assert.match(markdown, /href="https:\/\/dummy\.example\/packages\/example"/)
+  assert.match(markdown, /href="https:\/\/github.com\/example\/project"/)
   assert.match(
     markdown,
     /\[Dummy\]\(https:\/\/dummy\.example\/packages\/example\) \(📥 42\)/
@@ -210,7 +216,12 @@ test('registry flows through runner YAML, factories, previous history, CSV and b
       { ...parseDocument(fixture, registry).projects[0], projectrank: 0 }
     ])
   )
-  const result = await run({ workspace: root, registry, now })
+  const result = await run({
+    workspace: root,
+    registry,
+    providers: [dummyDefinition],
+    now
+  })
   const rows = parseHistory(
     await readFile(path.join(root, result.history_file), 'utf8'),
     registry
@@ -226,9 +237,9 @@ test('registry flows through runner YAML, factories, previous history, CSV and b
     readme,
     /\[Dummy\]\(https:\/\/dummy\.example\/packages\/example\)/
   )
-  assert.match(readme, /href="https:\/\/dummy\.example\/packages\/example"/)
+  assert.match(readme, /href="https:\/\/github.com\/example\/project"/)
   const changes = await readFile(path.join(root, result.updates_file), 'utf8')
-  assert.match(changes, /href="https:\/\/dummy\.example\/packages\/example"/)
+  assert.match(changes, /href="https:\/\/github.com\/example\/project"/)
   assert.equal(
     await readFile(path.join(root, 'history/2026-12-03_changes.md'), 'utf8'),
     changes
@@ -252,7 +263,7 @@ test('registry flows through runner YAML, factories, previous history, CSV and b
   )
   await writeFile(path.join(root, 'projects.yaml'), malformed)
   await assert.rejects(
-    run({ workspace: root, registry, now }),
+    run({ workspace: root, registry, providers: [dummyDefinition], now }),
     /Metadata collection failed.*via dummy/
   )
   assert.deepEqual(

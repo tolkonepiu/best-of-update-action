@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { HttpClient } from '../http.ts'
 import type { Project } from '../model.ts'
-import { copyProject, mergeMetadata } from '../metadata.ts'
+import { copyProject, date } from '../metadata.ts'
 import { validUrl } from '../escape.ts'
 import { packageId } from './ids.ts'
 import type { ProviderDefinition } from './types.ts'
@@ -70,9 +70,6 @@ const scriptSchema = z
   .object({
     id: z.union([z.string(), z.number()]).optional(),
     name: text,
-    description: text,
-    homepage: text,
-    license: text,
     code_url: text,
     created_at: timestamp.nullish(),
     code_updated_at: timestamp.nullish(),
@@ -102,7 +99,8 @@ async function enrich(project: Project, http: HttpClient): Promise<Project> {
 }
 
 function merge(p: Project, data: z.infer<typeof scriptSchema>): void {
-  mergeMetadata(p, { ...data, updated_at: data.code_updated_at })
+  date(p, 'created_at', data.created_at)
+  date(p, 'updated_at', data.code_updated_at)
   if (validUrl(data.code_url)) p.greasy_fork_code_url = data.code_url
   if (data.total_installs !== undefined)
     p.greasy_fork_total_installs = data.total_installs

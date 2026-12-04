@@ -1,12 +1,11 @@
 import { z } from 'zod'
 import type { HttpClient } from '../http.ts'
 import type { Project } from '../model.ts'
-import { copyProject, mergeMetadata, monthly } from '../metadata.ts'
+import { copyProject, monthly } from '../metadata.ts'
 import { packageId } from './ids.ts'
 import type { ProviderDefinition } from './types.ts'
 import {
   metric,
-  text,
   nonEmptyStringSchema,
   nonNegativeNumberSchema,
   historyField
@@ -57,14 +56,6 @@ export const pypiDefinition: ProviderDefinition<
   }
 }
 
-const pypiSchema = z.object({
-  info: z.object({
-    summary: text,
-    home_page: text,
-    license_expression: text,
-    license: text
-  })
-})
 const downloadsSchema = z.object({ data: z.object({ last_month: metric }) })
 
 async function enrich(project: Project, http: HttpClient): Promise<Project> {
@@ -73,33 +64,14 @@ async function enrich(project: Project, http: HttpClient): Promise<Project> {
   const p = copyProject(project)
   p.pypi_url ||= `https://pypi.org/project/${encoded}`
   const statsEncoded = packageId(id.toLowerCase().replace(/[-_.]+/g, '-'))
-  const { info, downloads } = await collect(encoded, statsEncoded, http)
-  if (info)
-    mergeMetadata(p, {
-      description: info.info.summary,
-      homepage: info.info.home_page,
-      license: info.info.license_expression || info.info.license
-    })
-  if (downloads) {
-    p.pypi_monthly_downloads = downloads.data.last_month
-    monthly(p, 'pypi', downloads.data.last_month)
-  }
-  return p
-}
-
-async function collect(
-  encoded: string,
-  statsEncoded: string,
-  http: HttpClient
-) {
-  const info = await http.getJson(
-    `https://pypi.org/pypi/${encoded}/json`,
-    pypiSchema
-  )
   const downloads = await http.getJson(
     `https://pypistats.org/api/packages/${statsEncoded}/recent`,
     downloadsSchema,
     { minimumIntervalMs: 1000 }
   )
-  return { info, downloads }
+  if (downloads) {
+    p.pypi_monthly_downloads = downloads.data.last_month
+    monthly(p, 'pypi', downloads.data.last_month)
+  }
+  return p
 }

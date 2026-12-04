@@ -30,7 +30,6 @@ configuration:
   min_stars: 0
   min_description_length: 0
   require_license: false
-  require_homepage: false
   project_dead_months: 0
   ascii_description: false
 projects:
@@ -65,7 +64,7 @@ test('README retains filtered projects in collapsed sections while every changes
   await mkdir(path.join(root, 'history'))
   await writeFile(
     path.join(root, 'history/2026-12-02_projects.csv'),
-    ',name,projectrank,show\n0,visible,19,True\n1,excluded,2,False\n'
+    ',github_id,name,projectrank,show\n0,example/visible,visible,19,True\n1,example/excluded,excluded,2,False\n'
   )
   const result = await run({
     workspace: root,
@@ -90,6 +89,49 @@ test('README retains filtered projects in collapsed sections while every changes
   assert.equal(rows.find((project) => project.name === 'excluded')?.show, false)
 })
 
+test('runner matches historical GitHub aliases despite display renames and ignores future snapshots', async (t) => {
+  const root = await workspace(t)
+  await writeFile(
+    path.join(root, 'projects.yaml'),
+    fixture
+      .replace('name: visible', 'name: Renamed visible')
+      .replace('projectrank: 1\n', 'projectrank: 20\n')
+  )
+  await mkdir(path.join(root, 'history'))
+  await writeFile(
+    path.join(root, 'history/2026-12-02_projects.csv'),
+    writeHistory([
+      {
+        github_id: 'example/old-visible',
+        updated_github_id: 'EXAMPLE/VISIBLE',
+        name: 'Old display name',
+        projectrank: 19
+      },
+      {
+        github_id: 'example/different',
+        name: 'excluded',
+        projectrank: 20
+      }
+    ])
+  )
+  const future = writeHistory([
+    { github_id: 'example/visible', name: 'Future display', projectrank: 10 },
+    { github_id: 'example/excluded', name: 'excluded', projectrank: 20 }
+  ])
+  await writeFile(path.join(root, 'history/2026-12-04_projects.csv'), future)
+  const result = await run({ workspace: root, now, providers: [] })
+  const changes = await readFile(path.join(root, result.updates_file), 'utf8')
+  const [trending, added] = changes.split('## ➕ Added Projects')
+  assert.ok(trending.includes('Renamed visible'))
+  assert.ok(!trending.includes('excluded'))
+  assert.ok(added.includes('excluded'))
+  assert.ok(!added.includes('Renamed visible'))
+  assert.equal(
+    await readFile(path.join(root, 'history/2026-12-04_projects.csv'), 'utf8'),
+    future
+  )
+})
+
 test('hide_archived retains collapsed README rows and CSV but excludes archives from all changes', async (t) => {
   const root = await workspace(t)
   await writeFile(
@@ -97,29 +139,36 @@ test('hide_archived retains collapsed README rows and CSV but excludes archives 
     fixture.replace('configuration:', 'configuration:\n  hide_archived: true') +
       `
   - name: archived-standalone
+    github_id: example/archived-standalone
     archived: true
     projectrank: 20
     show: true
   - name: archived-resource
+    github_id: example/archived-resource
     archived: true
     resource: true
   - name: collection
+    github_id: example/collection
     group: true
     group_id: collection
     projectrank: 20
     projects:
       - name: archived-child
+        github_id: example/archived-child
         archived: true
         projectrank: 20
       - name: healthy-child
+        github_id: example/healthy-child
         projectrank: 20
   - name: archived-heading
+    github_id: example/archived-heading
     archived: true
     group: true
     group_id: archived
     projectrank: 20
     projects:
       - name: heading-child
+        github_id: example/heading-child
         projectrank: 20
 `
   )
@@ -127,8 +176,18 @@ test('hide_archived retains collapsed README rows and CSV but excludes archives 
   await writeFile(
     path.join(root, 'history/2026-12-02_projects.csv'),
     writeHistory([
-      { name: 'visible', projectrank: 19, show: true },
-      { name: 'archived-standalone', projectrank: 19, show: true }
+      {
+        github_id: 'example/visible',
+        name: 'visible',
+        projectrank: 19,
+        show: true
+      },
+      {
+        github_id: 'example/archived-standalone',
+        name: 'archived-standalone',
+        projectrank: 19,
+        show: true
+      }
     ])
   )
   const result = await run({ workspace: root, now, providers: [] })
@@ -140,7 +199,7 @@ test('hide_archived retains collapsed README rows and CSV but excludes archives 
     'archived-resource',
     'archived-heading'
   ])
-    assert.ok(collapsed.includes(`<b>${name}</b>`), name)
+    assert.ok(collapsed.includes(`>${name}</a></b>`), name)
   assert.ok(!readme.includes('archived-child'))
   assert.ok(!readme.includes('heading-child'))
   assert.ok(readme.includes('healthy-child'))
@@ -325,6 +384,7 @@ for (const status of ['not_found', 'blocked'] as const) {
       fixture +
         `
   - name: collection
+    github_id: example/collection
     group: true
     group_id: collection
     projectrank: 99
@@ -332,6 +392,7 @@ for (const status of ['not_found', 'blocked'] as const) {
     monthly_downloads: 7
     projects:
       - name: healthy-member
+        github_id: example/healthy-member
         projectrank: 20
         star_count: 123
         monthly_downloads: 11
@@ -406,6 +467,7 @@ for (const status of ['not_found', 'blocked'] as const) {
     show: true
     projects:
       - name: standalone-member
+        github_id: example/standalone-member
         projectrank: 20
         star_count: 123
 `
@@ -465,7 +527,7 @@ for (const failure of [
       await writeFile(
         path.join(root, file),
         file.endsWith('_projects.csv')
-          ? ',name,projectrank,show\n0,visible,43,True\n'
+          ? ',github_id,name,projectrank,show\n0,example/visible,visible,43,True\n'
           : `Published ${file}\n`
       )
     }
@@ -486,7 +548,7 @@ for (const failure of [
       }),
       (error) => {
         assert.ok(error instanceof Error)
-        assert.match(error.message, /"visible" via github/)
+        assert.match(error.message, /"example\/visible" via github/)
         assert.ok(error.message.includes(failure.message))
         assert.equal(error.cause, failure)
         return true
@@ -677,9 +739,9 @@ configuration:
   min_stars: 0
   min_description_length: 0
   require_license: false
-  require_homepage: false
 projects:
   - name: collection
+    github_id: example/collection
     group: true
     group_id: collection
     projectrank: 20
@@ -687,6 +749,7 @@ projects:
       - name: nested
         github_id: example/nested
       - name: nested-excluded
+        github_id: example/nested-excluded
         projectrank: 1
 `
   )
@@ -696,12 +759,14 @@ projects:
     now,
     providers: [
       provider(async (project) => {
-        acquired.push(project.name)
-        return project.github_id ? { ...project, projectrank: 20 } : project
+        acquired.push(project.github_id)
+        return project.github_id === 'example/nested'
+          ? { ...project, projectrank: 20 }
+          : project
       })
     ]
   })
-  assert.ok(acquired.includes('nested'))
+  assert.ok(acquired.includes('example/nested'))
   for (const file of [
     'README.md',
     'latest-changes.md',
@@ -740,7 +805,9 @@ projects:
   await mkdir(path.join(root, 'history'))
   await writeFile(
     path.join(root, 'history/2026-12-02_projects.csv'),
-    writeHistory([{ name: 'composed', projectrank: 1 }])
+    writeHistory([
+      { github_id: 'example/composed', name: 'composed', projectrank: 1 }
+    ])
   )
   let sharedHttp: HttpClient | undefined
   let sharedGithub: unknown
@@ -813,7 +880,7 @@ test('a fatal provider error stops workers from starting more projects', async (
         enrich: async (project, context) => {
           assert.ok(context.signal)
           signals.push(context.signal)
-          calls.push(project.name)
+          calls.push(project.github_id)
           if (calls.length === 4) markStarted()
           if (project.name === 'project-0') {
             await started
@@ -845,12 +912,22 @@ test('a recovered registry 429 publishes fresh metrics, not values from history'
   const root = await workspace(t)
   await writeFile(
     path.join(root, 'projects.yaml'),
-    fixture.replaceAll('    github_id:', '    npm_id:')
+    fixture.replaceAll(
+      /    github_id: example\/([^\n]+)/g,
+      '    github_id: example/$1\n    npm_id: $1'
+    )
   )
   await mkdir(path.join(root, 'history'))
   await writeFile(
     path.join(root, 'history/2026-12-02_projects.csv'),
-    writeHistory([{ name: 'visible', projectrank: 20, monthly_downloads: 999 }])
+    writeHistory([
+      {
+        github_id: 'example/visible',
+        name: 'visible',
+        projectrank: 20,
+        monthly_downloads: 999
+      }
+    ])
   )
   let calls = 0
   const http = new HttpClient({
@@ -891,7 +968,10 @@ test('an exhausted registry 429 preserves outputs and names the project and prov
   const root = await workspace(t)
   await writeFile(
     path.join(root, 'projects.yaml'),
-    fixture.replaceAll('    github_id:', '    cargo_id:')
+    fixture.replaceAll(
+      /    github_id: example\/([^\n]+)/g,
+      '    github_id: example/$1\n    cargo_id: $1'
+    )
   )
   await writeFile(path.join(root, 'README.md'), 'Published README\n')
   await writeFile(path.join(root, 'latest-changes.md'), 'Published changes\n')
@@ -921,7 +1001,7 @@ test('an exhausted registry 429 preserves outputs and names the project and prov
     }),
     (error) => {
       assert.ok(error instanceof Error)
-      assert.match(error.message, /"(visible|excluded)" via cargo/)
+      assert.match(error.message, /"example\/(visible|excluded)" via cargo/)
       assert.match(error.message, /crates\.io/)
       assert.match(String(error.cause), /HTTP 429/)
       return true

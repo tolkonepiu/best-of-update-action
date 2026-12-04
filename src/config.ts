@@ -59,7 +59,7 @@ export function parseDocument(
   if (!categories.some((category) => category.category === 'others')) {
     categories.push({ category: 'others', title: 'Others' })
   }
-  const names = new Set<string>()
+  const repoIds = new Set<string>()
   const groups = new Set<string>()
   const all: Project[] = []
   function collect(items: Project[], parentGroup?: string): void {
@@ -72,13 +72,14 @@ export function parseDocument(
         if (project.group && project.group_id) groups.add(project.group_id)
         continue
       }
-      if (names.has(project.name))
-        throw new Error(`Duplicate project name: ${project.name}`)
-      names.add(project.name)
+      const repoId = project.github_id.toLowerCase()
+      if (repoIds.has(repoId))
+        throw new Error(`Duplicate GitHub ID: ${project.github_id}`)
+      repoIds.add(repoId)
       all.push(project)
       if (project.group) {
         if (!project.group_id)
-          throw new Error(`Group ${project.name} requires group_id`)
+          throw new Error(`Group ${project.github_id} requires group_id`)
         const id = project.group_id
         if (groups.has(id))
           throw new Error(`Duplicate group ID: ${project.group_id}`)

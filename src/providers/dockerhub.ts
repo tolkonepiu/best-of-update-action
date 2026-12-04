@@ -1,17 +1,11 @@
 import { z } from 'zod'
 import type { HttpClient } from '../http.ts'
 import type { Project } from '../model.ts'
-import {
-  copyProject,
-  mergeMetadata,
-  monthly,
-  monthsForRate
-} from '../metadata.ts'
+import { copyProject, date, monthly, monthsForRate } from '../metadata.ts'
 import { packageId } from './ids.ts'
 import type { ProviderDefinition } from './types.ts'
 import {
   metric,
-  text,
   timestamp,
   nonEmptyStringSchema,
   nonNegativeNumberSchema,
@@ -61,7 +55,6 @@ export const dockerhubDefinition: ProviderDefinition<
 const dockerSchema = z
   .object({
     name: z.string().optional(),
-    description: text,
     last_updated: timestamp.nullish(),
     date_registered: timestamp.nullish(),
     star_count: metric.optional(),
@@ -100,11 +93,8 @@ function merge(
   data: z.infer<typeof dockerSchema>,
   now: Date
 ): void {
-  mergeMetadata(p, {
-    ...data,
-    updated_at: data.last_updated,
-    created_at: data.date_registered
-  })
+  date(p, 'created_at', data.date_registered)
+  date(p, 'updated_at', data.last_updated)
   if (data.last_updated)
     p.dockerhub_latest_release_published_at = data.last_updated
   if (data.star_count !== undefined) {

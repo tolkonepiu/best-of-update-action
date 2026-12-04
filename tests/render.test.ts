@@ -43,7 +43,6 @@ function document(projects: Project[] = []): ProjectDocument {
       min_projectrank: 0,
       min_stars: 0,
       min_description_length: 0,
-      require_homepage: false,
       require_license: false,
       allowed_licenses: [],
       project_dead_months: 0,
@@ -61,6 +60,7 @@ test('list options: categories, TOC, legend, labels, status, description, instal
     [
       {
         name: 'Tool',
+        github_id: 'example/tool',
         homepage: 'https://example.org',
         category: 'tools',
         description: 'A useful café with a very long description',
@@ -109,6 +109,7 @@ test('list options: categories, TOC, legend, labels, status, description, instal
     [
       {
         name: 'Tool',
+        github_id: 'example/tool',
         category: 'tools',
         npm_id: 'tool',
         license: 'MIT',
@@ -145,22 +146,40 @@ test('malicious metadata is escaped; invalid or missing href renders plain name'
         labels: ['<img>'],
         license: 'MIT'
       },
-      { name: 'No href', homepage: 'javascript:evil', category: 'tools' },
+      {
+        github_id: 'bad/<script>',
+        name: 'No href',
+        homepage: 'javascript:evil',
+        category: 'tools'
+      },
       {
         name: 'Credentials',
+        github_id: 'example/credentials',
         homepage: 'https://user:pass@example.org/',
         category: 'tools'
       },
       { name: 'Canonical', github_id: 'owner/repo', category: 'tools' },
-      { name: 'Registry', npm_id: '@scope/pkg', category: 'tools' },
-      { name: 'Short', homepage: 'https://bit.ly/abc', category: 'tools' },
+      {
+        github_id: 'example/registry',
+        name: 'Registry',
+        npm_id: '@scope/pkg',
+        category: 'tools'
+      },
+      {
+        github_id: 'example/short',
+        name: 'Short',
+        homepage: 'https://bit.ly/abc',
+        category: 'tools'
+      },
       {
         name: 'Old short asset',
+        github_id: 'example/old-short-asset',
         homepage: 'https://git.io/abc',
         category: 'tools'
       },
       {
         name: 'URL escaping',
+        github_id: 'example/url-escaping',
         homepage: 'https://example.org/a)<script>',
         category: 'tools'
       }
@@ -185,19 +204,19 @@ test('homepage preference is opt-in across shared rows and changes, with provide
   const doc = document()
   const projects: Project[] = [
     { name: 'Main', github_id: 'owner/repo', npm_id: 'pkg' },
-    { name: 'Hidden', github_id: 'owner/repo', show: false },
-    { name: 'Resource', resource: true },
-    { name: 'Homepage only' },
-    { name: 'Group', group: true, group_id: 'g' },
-    { name: 'Child', group_id: 'g', npm_id: 'pkg' }
+    { name: 'Hidden', github_id: 'owner/hidden', show: false },
+    { github_id: 'owner/resource', name: 'Resource', resource: true },
+    { github_id: 'owner/homepage', name: 'Homepage only' },
+    { github_id: 'owner/group', name: 'Group', group: true, group_id: 'g' },
+    { github_id: 'owner/child', name: 'Child', group_id: 'g', npm_id: 'pkg' }
   ].map((project) => ({ ...project, homepage: 'https://example.org/home' }))
   const fallbacks = [
     'https://github.com/owner/repo',
-    'https://github.com/owner/repo',
-    undefined,
-    undefined,
-    undefined,
-    'https://www.npmjs.com/package/pkg'
+    'https://github.com/owner/hidden',
+    'https://github.com/owner/resource',
+    'https://github.com/owner/homepage',
+    'https://github.com/owner/group',
+    'https://github.com/owner/child'
   ]
   for (const useHomepage of [false, true]) {
     doc.configuration.use_homepage = useHomepage
@@ -221,7 +240,11 @@ test('homepage preference is opt-in across shared rows and changes, with provide
   }
   const invalid = [
     { name: 'Invalid', homepage: 'javascript:evil', github_id: 'owner/repo' },
-    { name: 'Missing homepage', npm_id: 'pkg' }
+    {
+      github_id: 'owner/missing-homepage',
+      name: 'Missing homepage',
+      npm_id: 'pkg'
+    }
   ]
   for (const output of [
     renderList(doc, invalid, { now }),
@@ -232,7 +255,7 @@ test('homepage preference is opt-in across shared rows and changes, with provide
     )
     assert.ok(
       output.includes(
-        '<a href="https://www.npmjs.com/package/pkg">Missing homepage</a>'
+        '<a href="https://github.com/owner/missing-homepage">Missing homepage</a>'
       )
     )
     assert.ok(!output.includes('javascript:'))
@@ -243,6 +266,7 @@ test('visible projects passed to list and changes exclude filtered children', ()
   const doc = document([
     {
       name: 'Group',
+      github_id: 'example/group',
       group: true,
       group_id: 'group',
       category: 'tools',
@@ -250,23 +274,34 @@ test('visible projects passed to list and changes exclude filtered children', ()
     },
     {
       name: 'Eligible',
+      github_id: 'example/eligible',
       group_id: 'GROUP',
       category: 'tools',
-      star_count: 50,
-      license: 'MIT',
-      license_url: 'https://github.com/owner/repo/blob/main/LICENSE'
+      star_count: 50
     },
     {
       name: 'ExcludedForever',
+      github_id: 'example/excluded-forever',
       group_id: 'group',
       category: 'tools',
       star_count: 0,
       show: true
     },
-    { name: 'ExplicitHidden', show: false, category: 'tools', star_count: 50 }
+    {
+      github_id: 'example/explicit-hidden',
+      name: 'ExplicitHidden',
+      show: false,
+      category: 'tools',
+      star_count: 50
+    }
   ])
   doc.configuration.min_stars = 10
   const normalized = parseDocument(JSON.stringify(doc))
+  const eligible = normalized.projects.find(
+    (project) => project.github_id === 'example/eligible'
+  )!
+  eligible.license = 'MIT'
+  eligible.license_url = 'https://github.com/example/eligible/blob/main/LICENSE'
   const visible = visibleProjects(
     groupProjects(prepareProjects(normalized.projects, doc.configuration, now))
   )
@@ -290,7 +325,7 @@ test('visible projects passed to list and changes exclude filtered children', ()
       assert.ok(!output.includes(absent), absent)
     assert.match(
       output,
-      /https:\/\/github.com\/owner\/repo\/blob\/main\/LICENSE/
+      /https:\/\/github.com\/example\/eligible\/blob\/main\/LICENSE/
     )
   }
   assert.ok(list.startsWith('1\n'))
@@ -303,25 +338,52 @@ test('visible projects passed to list and changes exclude filtered children', ()
 test('README restores ordinary hidden projects but changes and all output omit unavailable records', () => {
   const doc = document()
   const projects: Project[] = [
-    { name: 'Visible', category: 'tools', show: true, star_count: 20 },
-    { name: 'Hidden', category: 'tools', show: false, star_count: 10 },
+    {
+      github_id: 'example/visible',
+      name: 'Visible',
+      category: 'tools',
+      show: true,
+      star_count: 20
+    },
+    {
+      github_id: 'example/hidden',
+      name: 'Hidden',
+      category: 'tools',
+      show: false,
+      star_count: 10
+    },
     {
       name: 'Unavailable',
+      github_id: 'example/unavailable',
       category: 'tools',
       show: false,
       metadata: { github_unavailable: 'not_found' }
     },
     {
       name: 'Group',
+      github_id: 'example/group',
       group: true,
       group_id: 'g',
       category: 'tools',
       show: true
     },
-    { name: 'Visible child', group_id: 'g', category: 'tools', show: true },
-    { name: 'Hidden child', group_id: 'g', category: 'tools', show: false },
+    {
+      github_id: 'example/visible-child',
+      name: 'Visible child',
+      group_id: 'g',
+      category: 'tools',
+      show: true
+    },
+    {
+      github_id: 'example/hidden-child',
+      name: 'Hidden child',
+      group_id: 'g',
+      category: 'tools',
+      show: false
+    },
     {
       name: 'Unavailable child',
+      github_id: 'example/unavailable-child',
       group_id: 'g',
       category: 'tools',
       show: false,
@@ -329,28 +391,35 @@ test('README restores ordinary hidden projects but changes and all output omit u
     },
     {
       name: 'Unavailable group',
+      github_id: 'example/unavailable-group',
       group: true,
       group_id: 'bad',
       category: 'tools',
       show: false,
       metadata: { github_unavailable: 'not_found' }
     },
-    { name: 'Healthy orphan', group_id: 'bad', category: 'tools', show: true }
+    {
+      github_id: 'example/healthy-orphan',
+      name: 'Healthy orphan',
+      group_id: 'bad',
+      category: 'tools',
+      show: true
+    }
   ]
   const list = renderList(doc, projects, { header: '{project_count}', now })
   const changes = renderChanges({ up: [], down: [], added: projects }, doc, now)
   assert.ok(list.startsWith('5\n'))
   assert.ok(list.includes('Show 1 hidden projects...'))
-  assert.ok(list.includes('<b>Hidden</b>'))
+  assert.ok(list.includes('>Hidden</a></b>'))
   assert.ok(list.includes("1 projects are hidden because they don't fulfill"))
-  assert.ok(!list.includes('<b>Hidden child</b>'))
+  assert.ok(!list.includes('>Hidden child</a></b>'))
   assert.ok(list.includes('Healthy orphan'))
   for (const output of [list, changes]) {
     assert.ok(!output.includes('Unavailable'))
     assert.ok(output.includes('Visible child'))
     assert.ok(output.includes('Healthy orphan'))
   }
-  assert.ok(!changes.includes('<b>Hidden</b>'))
+  assert.ok(!changes.includes('>Hidden</a></b>'))
   assert.ok(!changes.includes('Hidden child'))
 })
 
@@ -371,7 +440,6 @@ test('legacy hidden and grouped README fixture and visible-only changes', () => 
   const project = (name: string, extra: Partial<Project> = {}): Project => ({
     name: `example/${name}`,
     category: 'tools',
-    homepage: `https://github.com/example/${name}`,
     github_id: `example/${name}`,
     github_url: `https://github.com/example/${name}`,
     projectrank: 12,
@@ -469,7 +537,9 @@ test('changes status uses the supplied run date consistently', () => {
   const changes = {
     up: [],
     down: [],
-    added: [{ name: 'Young', created_at: '2026-11-01' }]
+    added: [
+      { github_id: 'example/young', name: 'Young', created_at: '2026-11-01' }
+    ]
   }
   assert.match(renderChanges(changes, doc, now), /🐣/)
   assert.ok(
@@ -497,12 +567,22 @@ test('archived status is independent of activity and shared by list and changes'
     archived,
     {
       name: 'Inactive archive',
+      github_id: 'example/inactive-archive',
       category: 'tools',
       archived: true,
       last_commit_pushed_at: '2026-03-01'
     },
-    { name: 'Not archived', category: 'tools', archived: false },
-    { name: 'Unknown archive status', category: 'tools' }
+    {
+      github_id: 'example/not-archived',
+      name: 'Not archived',
+      category: 'tools',
+      archived: false
+    },
+    {
+      github_id: 'example/unknown-archive-status',
+      name: 'Unknown archive status',
+      category: 'tools'
+    }
   ]
   const list = renderList(doc, projects, { now })
   const changes = renderChanges({ up: [], down: [], added: projects }, doc, now)
@@ -513,9 +593,9 @@ test('archived status is independent of activity and shared by list and changes'
       )
     )
     assert.equal(output.match(/💀 · 🗄️\)/g)?.length, 1)
-    assert.ok(output.includes('<b>Inactive archive</b> (💤 · 🗄️)'))
-    assert.ok(!output.includes('Not archived</b> ('))
-    assert.ok(!output.includes('Unknown archive status</b> ('))
+    assert.ok(output.includes('>Inactive archive</a></b> (💤 · 🗄️)'))
+    assert.ok(!output.includes('Not archived</a></b> ('))
+    assert.ok(!output.includes('Unknown archive status</a></b> ('))
   }
   assert.ok(list.includes('- 🗄️&nbsp; Archived repository'))
   doc.configuration.generate_legend = false
@@ -529,15 +609,26 @@ test('license warnings touch labels and use only supplied project links', () => 
   const output = renderList(
     doc,
     [
-      { name: 'Missing', category: 'tools' },
-      { name: 'Unknown', category: 'tools', license: 'NOASSERTION' },
+      { github_id: 'example/missing', name: 'Missing', category: 'tools' },
+      {
+        github_id: 'example/unknown',
+        name: 'Unknown',
+        category: 'tools',
+        license: 'NOASSERTION'
+      },
       {
         name: 'Risk',
+        github_id: 'example/risk',
         category: 'tools',
         license: 'AGPL-3.0',
         license_url: 'https://github.com/owner/repo/blob/main/LICENSE'
       },
-      { name: 'No source', category: 'tools', license: 'MIT' }
+      {
+        github_id: 'example/no-source',
+        name: 'No source',
+        category: 'tools',
+        license: 'MIT'
+      }
     ],
     { now }
   )
@@ -559,6 +650,7 @@ test('license HTML uses plaintext expression and suffix, never Markdown parsebac
     [
       {
         name: 'License text',
+        github_id: 'example/license-text',
         category: 'tools',
         license: 'MIT OR Apache-2.0',
         license_url: 'https://example.org/LICENSE?a=1&b=2',
@@ -584,6 +676,7 @@ test('registry presentation preserves provider links, metrics and install comman
     [
       {
         name: 'Packages',
+        github_id: 'example/packages',
         category: 'tools',
         pypi_id: 'pkg',
         pypi_monthly_downloads: 1200,
@@ -664,9 +757,9 @@ test('injected provider definition is rendered without provider-specific code', 
   )
   assert.ok(output.includes('demo install demo-package'))
   assert.ok(output.indexOf('[GitHub]') < output.indexOf('[Demo]'))
-  const noGithub = renderList(doc, [{ ...project, github_id: undefined }], {
+  const noGithub = renderList(doc, [project], {
     now,
-    registry
+    registry: registry.filter((provider) => provider.id !== 'github')
   })
   assert.ok(
     noGithub.includes(
@@ -674,10 +767,10 @@ test('injected provider definition is rendered without provider-specific code', 
     )
   )
   const changes = renderChanges(
-    { up: [], down: [], added: [{ ...project, github_id: undefined }] },
+    { up: [], down: [], added: [project] },
     doc,
     now,
-    registry
+    registry.filter((provider) => provider.id !== 'github')
   )
   assert.ok(
     changes.includes(
@@ -686,7 +779,7 @@ test('injected provider definition is rendered without provider-specific code', 
   )
   const unsafe = renderList(
     doc,
-    [{ ...project, github_id: undefined, metadata: { demo_id: 'demo;evil' } }],
+    [{ ...project, metadata: { demo_id: 'demo;evil' } }],
     { now, registry }
   )
   assert.ok(!unsafe.includes('demo install demo;evil'))
@@ -718,10 +811,14 @@ test('provider metric data is escaped without changing literal parentheses', () 
       }
     }
   ]
-  const output = renderList(doc, [{ name: 'Example', category: 'tools' }], {
-    now,
-    registry
-  })
+  const output = renderList(
+    doc,
+    [{ github_id: 'example/project', name: 'Example', category: 'tools' }],
+    {
+      now,
+      registry
+    }
+  )
   assert.ok(output.includes('&lt;img src=x&gt;'))
   assert.ok(output.includes('\\[link\\](javascript:evil) (total)'))
   assert.ok(output.includes('&lt;script&gt; X'))
@@ -835,6 +932,7 @@ test('matches original prepared GitHub and registry fixture with safe URL substi
     {
       ...project,
       name: 'example/short',
+      github_id: 'example/short',
       description:
         'Description with <markup> and :emoji_code: that needs normalization'
     }
@@ -886,7 +984,14 @@ test('compact count boundaries match original formatter', () => {
     assert.ok(
       renderList(
         doc,
-        [{ name: 'Count', category: 'tools', star_count: value }],
+        [
+          {
+            github_id: 'example/count',
+            name: 'Count',
+            category: 'tools',
+            star_count: value
+          }
+        ],
         {
           header: '{stars_count}',
           now
@@ -903,13 +1008,23 @@ test('ASCII description processing strips unicode before final punctuation', () 
   const output = renderList(
     doc,
     [
-      { name: 'Words', category: 'tools', description: 'Hello 😀' },
-      { name: 'Emoji', category: 'tools', description: '😀' }
+      {
+        github_id: 'example/words',
+        name: 'Words',
+        category: 'tools',
+        description: 'Hello 😀'
+      },
+      {
+        github_id: 'example/emoji',
+        name: 'Emoji',
+        category: 'tools',
+        description: '😀'
+      }
     ],
     { now }
   )
-  assert.ok(output.includes('<b>Words</b> - Hello.'))
-  assert.ok(output.includes('<b>Emoji</b> -  <code>'))
+  assert.ok(output.includes('>Words</a></b> - Hello.'))
+  assert.ok(output.includes('>Emoji</a></b> -  <code>'))
   assert.ok(!output.includes('Hello .'))
 })
 
@@ -931,6 +1046,7 @@ test('legacy resource and provider install oracle with robust category heading',
     [
       {
         name: 'Resource',
+        github_id: 'example/resource',
         category: 'Tools_ID',
         homepage: 'https://example.org/',
         description: 'Example',
@@ -950,7 +1066,12 @@ test('legacy resource and provider install oracle with robust category heading',
         dockerhub_id: 'owner/tool',
         dockerhub_url: 'https://hub.docker.com/r/owner/tool'
       },
-      { name: 'Empty', category: 'Tools_ID', description: 'Example' }
+      {
+        github_id: 'example/empty',
+        name: 'Empty',
+        category: 'Tools_ID',
+        description: 'Example'
+      }
     ],
     { now }
   )
@@ -983,12 +1104,23 @@ test('legacy resource and provider install oracle with robust category heading',
 </details>`)
   )
   assert.ok(
-    output.includes('- _No project information available._\n</details>')
+    renderList(
+      doc,
+      [{ github_id: 'example/empty', name: 'Empty', category: 'Tools_ID' }],
+      { now, registry: [] }
+    ).includes('- _No project information available._\n</details>')
   )
   doc.categories = [{ category: "bad' onclick='evil", title: 'Unsafe' }]
   const unsafe = renderList(
     doc,
-    [{ name: 'Unsafe', category: "bad' onclick='evil", npm_id: 'tool;evil' }],
+    [
+      {
+        github_id: 'example/unsafe',
+        name: 'Unsafe',
+        category: "bad' onclick='evil",
+        npm_id: 'tool;evil'
+      }
+    ],
     { now }
   )
   assert.ok(!unsafe.includes("onclick='"))
@@ -1005,6 +1137,7 @@ test('legacy dynamic description width does not count labels as a license', () =
       up: [
         {
           name: 'Short',
+          github_id: 'example/short',
           homepage: 'https://example.org/',
           description:
             'alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa',
@@ -1030,7 +1163,13 @@ test('dynamic description width uses the actual unlicensed badge length', () => 
   const prefix = `${'a '.repeat(39)}alpha`
   const output = renderChanges(
     {
-      up: [{ name: 'Short', description: `${prefix} finalword` }],
+      up: [
+        {
+          github_id: 'example/short',
+          name: 'Short',
+          description: `${prefix} finalword`
+        }
+      ],
       down: [],
       added: []
     },

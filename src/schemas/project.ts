@@ -7,6 +7,7 @@ import {
   type ProviderShape
 } from '../providers/registry.ts'
 import {
+  githubIdSchema,
   nonEmptyStringSchema,
   nonNegativeNumberSchema,
   yamlDateSchema,
@@ -90,7 +91,9 @@ function commonFields(dateSchema: z.ZodType<string>, mode: SchemaMode) {
   const date = dateSchema.optional()
   const flag = historyField(z.boolean().optional(), mode, 'boolean')
   return {
-    name: nonEmptyStringSchema,
+    github_id: githubIdSchema,
+    updated_github_id: githubIdSchema.optional(),
+    name: text,
     description: text,
     category: text,
     labels: historyField(
@@ -216,13 +219,29 @@ export function createProjectSchemas<const D extends ProviderDefinitions>(
 } {
   const shape = projectFields(yamlDateSchema, registry)
   const fields = z.object(shape) as z.ZodObject<ProjectShape<D>>
-  const project = z.strictObject({
-    ...shape,
-    projects: z.lazy(() => projects).optional()
-  }) as unknown as z.ZodType<ProjectFor<D>>
+  const project = (
+    z
+      .strictObject({
+        ...shape,
+        projects: z.lazy(() => projects).optional()
+      })
+      .omit({
+        homepage: true,
+        license: true,
+        license_url: true
+      }) as unknown as z.ZodType<ProjectFor<D>>
+  ).transform((item) => ({
+    ...item,
+    name: item.name ?? item.github_id
+  }))
   // Keep only ignored group identities for propagation; their metadata is never validated.
   const projects: z.ZodType<ProjectFor<D>[]> = z
-    .array(z.union([z.looseObject({ ignore: z.literal(true) }), project]))
+    .array(
+      z.union([
+        z.looseObject({ github_id: githubIdSchema, ignore: z.literal(true) }),
+        project
+      ])
+    )
     .transform((items) =>
       items.flatMap((item) => {
         if (!('ignore' in item) || item.ignore !== true)
@@ -235,10 +254,7 @@ export function createProjectSchemas<const D extends ProviderDefinitions>(
         )
           return [
             {
-              name:
-                'name' in item && typeof item.name === 'string'
-                  ? item.name
-                  : '',
+              github_id: item.github_id,
               group: true,
               group_id: item.group_id,
               ignore: true

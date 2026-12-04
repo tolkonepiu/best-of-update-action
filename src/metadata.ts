@@ -1,5 +1,4 @@
 import type { Project } from './model.ts'
-import { validUrl } from './escape.ts'
 
 export function copyProject<P extends Project>(project: P): P {
   return { ...project, metadata: { ...project.metadata } }
@@ -65,31 +64,4 @@ export function monthsForRate(
       now.getUTCMonth() -
       then.getUTCMonth()
   )
-}
-
-interface PackageMetadata {
-  description?: string | null
-  homepage?: string | null
-  license?: string | null
-  created_at?: string | null
-  updated_at?: string | null
-}
-
-export function mergeMetadata(project: Project, info: PackageMetadata): void {
-  if (
-    (!project.description || project.description.length < 10) &&
-    info.description
-  )
-    project.description = info.description
-  if (!project.homepage && validUrl(info.homepage))
-    project.homepage = info.homepage
-  date(project, 'created_at', info.created_at)
-  date(project, 'updated_at', info.updated_at)
-  if (
-    !project.github_id &&
-    !project.license &&
-    info.license &&
-    !/^(NOASSERTION|UNKNOWN)$/i.test(info.license)
-  )
-    project.license = info.license
 }

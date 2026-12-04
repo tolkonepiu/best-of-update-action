@@ -4,7 +4,7 @@ import type { Project } from '../model.ts'
 import {
   copyProject,
   maximum,
-  mergeMetadata,
+  date,
   monthly,
   monthsForRate
 } from '../metadata.ts'
@@ -12,7 +12,6 @@ import { packageId } from './ids.ts'
 import type { ProviderDefinition } from './types.ts'
 import {
   metric,
-  text,
   timestamp,
   nonEmptyStringSchema,
   nonNegativeNumberSchema,
@@ -63,9 +62,6 @@ export const condaDefinition: ProviderDefinition<
 const condaSchema = z
   .object({
     name: z.string().optional(),
-    summary: text,
-    homepage: text,
-    license: text,
     created_at: timestamp.nullish(),
     modified_at: timestamp.nullish(),
     versions: z.array(z.unknown()).optional(),
@@ -74,7 +70,6 @@ const condaSchema = z
   .refine(
     (value) =>
       value.name !== undefined ||
-      value.summary !== undefined ||
       value.versions !== undefined ||
       value.files !== undefined
   )
@@ -99,11 +94,8 @@ async function enrich(
 }
 
 function merge(p: Project, data: z.infer<typeof condaSchema>, now: Date): void {
-  mergeMetadata(p, {
-    ...data,
-    description: data.summary,
-    updated_at: data.modified_at
-  })
+  date(p, 'created_at', data.created_at)
+  date(p, 'updated_at', data.modified_at)
   if (data.modified_at) p.conda_latest_release_published_at = data.modified_at
   if (data.versions) maximum(p, 'release_count', data.versions.length)
   if (data.files) {

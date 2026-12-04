@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setImmediate } from 'node:timers/promises'
+import { parseDocument } from '../src/config.ts'
 import { GitHubProvider } from '../src/providers/github.ts'
 import { createProviderContext } from '../src/providers/index.ts'
 import { licensePresentation, normalizeLicense } from '../src/licenses.ts'
@@ -140,13 +141,21 @@ test('deterministic core and REST requests preserve maxima, zeros, licenses, ran
   const input: Project = {
     ...project,
     star_count: 100,
+    homepage: 'https://stale.example.org',
     license: 'Apache-2.0',
+    license_url: 'https://stale.example.org/LICENSE',
     monthly_downloads: 10
   }
   const original = structuredClone(input)
   const result = await source.enrich(input, now)
   assert.equal(result.star_count, 100)
-  assert.equal(result.license, 'Apache-2.0')
+  assert.equal(result.homepage, 'https://example.org')
+  assert.equal(result.description, 'Repository description')
+  assert.equal(result.license, 'MIT')
+  assert.equal(
+    result.license_url,
+    'https://github.com/owner/repo/blob/main/COPYING'
+  )
   assert.equal(result.commit_count, 80)
   assert.equal(result.recent_commit_count, 16)
   assert.equal(result.open_issue_count, 0)
@@ -169,7 +178,24 @@ test('deterministic core and REST requests preserve maxima, zeros, licenses, ran
   assert.deepEqual(input, original)
 })
 
-test('token is required only when GitHub enrichment is selected; no unauthenticated fallback', async () => {
+test('a short YAML description wins over the GitHub description', async () => {
+  const [configured] = parseDocument(
+    'projects: [{github_id: owner/repo, description: CLI tool}]'
+  ).projects
+  const source = provider({ fetch: fixture() })
+  assert.equal((await source.enrich(configured, now)).description, 'CLI tool')
+})
+
+test('missing and blank GitHub descriptions stay unset', async () => {
+  for (const description of [null, '', ' \t ']) {
+    const source = provider({
+      fetch: fixture({ repo: repository({ description }) })
+    })
+    assert.equal((await source.enrich(project, now)).description, undefined)
+  }
+})
+
+test('GitHub enrichment requires a token; no unauthenticated fallback', async () => {
   let calls = 0
   const source = new GitHubProvider('', {
     fetch: async () => {
@@ -177,14 +203,12 @@ test('token is required only when GitHub enrichment is selected; no unauthentica
       throw new Error('must not fetch')
     }
   })
-  const manual = { name: 'manual' }
-  assert.equal(await source.enrich(manual, now), manual)
   await assert.rejects(source.enrich(project, now), /requires a token/)
   assert.equal(calls, 0)
   assert.ok(createProviderContext('', {}, now))
 })
 
-test('actual license file evidence is cached, explicit URLs win, NOASSERTION remains unknown', async () => {
+test('actual license file evidence is cached, stale values are replaced, NOASSERTION remains unknown', async () => {
   const calls: string[] = []
   const source = provider({
     fetch: fixture({
@@ -207,10 +231,50 @@ test('actual license file evidence is cached, explicit URLs win, NOASSERTION rem
     },
     now
   )
-  assert.equal(explicit.license_url, 'https://example.org/custom')
-  assert.equal(explicit.license, 'Apache-2.0')
+  assert.equal(
+    explicit.license_url,
+    'https://github.com/owner/repo/blob/main/COPYING'
+  )
+  assert.equal(explicit.license, 'NOASSERTION')
   assert.equal(calls.length, 6)
 })
+
+for (const [homepage, spdxId] of [
+  [null, null],
+  ['', ''],
+  ['javascript:evil', ' \t '],
+  ['https://user:pass@example.org', null]
+] as const) {
+  test(`GitHub clears stale homepage and license metadata when absent or unsafe: ${homepage}`, async () => {
+    const calls: string[] = []
+    const input: Project = {
+      ...project,
+      homepage: 'https://stale.example.org',
+      license: 'MIT',
+      license_url: 'https://stale.example.org/LICENSE'
+    }
+    const original = structuredClone(input)
+    const result = await provider({
+      fetch: fixture({
+        repo: repository({
+          homepageUrl: homepage,
+          licenseInfo: spdxId === null ? null : { spdxId }
+        }),
+        calls,
+        handle: (url) =>
+          url.pathname.endsWith('/license')
+            ? Response.json({ html_url: 'javascript:evil' })
+            : undefined
+      })
+    }).enrich(input, now)
+    assert.equal(result.homepage, undefined)
+    assert.equal(result.license, undefined)
+    assert.equal(result.license_url, undefined)
+    assert.equal(result.github_url, 'https://github.com/owner/repo')
+    assert.equal(calls.length, 6)
+    assert.deepEqual(input, original)
+  })
+}
 
 test('optional license 404 never quarantines a repository', async () => {
   const result = await provider({
@@ -220,7 +284,10 @@ test('optional license 404 never quarantines a repository', async () => {
           ? Response.json({ message: 'Not Found' }, { status: 404 })
           : undefined
     })
-  }).enrich(project, now)
+  }).enrich(
+    { ...project, license_url: 'https://stale.example.org/LICENSE' },
+    now
+  )
   assert.equal(result.license_url, undefined)
   assert.equal(result.metadata?.github_unavailable, undefined)
   assert.equal(result.commit_count, 80)

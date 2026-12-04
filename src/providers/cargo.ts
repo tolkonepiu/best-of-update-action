@@ -1,12 +1,11 @@
 import { z } from 'zod'
 import type { HttpClient } from '../http.ts'
 import type { Project } from '../model.ts'
-import { copyProject, mergeMetadata, monthly } from '../metadata.ts'
+import { copyProject, date, monthly } from '../metadata.ts'
 import { packageId } from './ids.ts'
 import type { ProviderDefinition } from './types.ts'
 import {
   metric,
-  text,
   timestamp,
   nonEmptyStringSchema,
   nonNegativeNumberSchema,
@@ -64,8 +63,6 @@ const cargoSchema = z.object({
     .object({
       id: z.string().optional(),
       name: z.string().optional(),
-      description: text,
-      homepage: text,
       created_at: timestamp.nullish(),
       updated_at: timestamp.nullish(),
       downloads: metric.optional(),
@@ -77,10 +74,8 @@ const cargoSchema = z.object({
         value.name !== undefined ||
         value.downloads !== undefined ||
         value.recent_downloads !== undefined
-    ),
-  versions: z.array(z.unknown()).optional()
+    )
 })
-const versionSchema = z.object({ license: text })
 
 async function enrich(project: Project, http: HttpClient): Promise<Project> {
   const encoded = packageId(nonEmptyStringSchema.parse(project.cargo_id))
@@ -95,12 +90,8 @@ async function enrich(project: Project, http: HttpClient): Promise<Project> {
 }
 
 function merge(p: Project, data: z.infer<typeof cargoSchema>): void {
-  const selected = data.versions?.[0]
-  const parsed =
-    selected === undefined ? undefined : versionSchema.safeParse(selected)
-  if (parsed && !parsed.success)
-    throw new Error('Invalid registry Cargo selected version')
-  mergeMetadata(p, { ...data.crate, license: parsed?.data?.license })
+  date(p, 'created_at', data.crate.created_at)
+  date(p, 'updated_at', data.crate.updated_at)
   if (data.crate.downloads !== undefined)
     p.cargo_total_downloads = data.crate.downloads
   if (data.crate.recent_downloads !== undefined) {

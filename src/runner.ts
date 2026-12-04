@@ -195,7 +195,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
                     ? error.message
                     : 'Unknown metadata error'
                 const failure = new Error(
-                  `Metadata collection failed for "${project.name}" via ${provider.id}: ${reason}`,
+                  `Metadata collection failed for "${project.github_id}" via ${provider.id}: ${reason}`,
                   { cause: error }
                 )
                 // Abort before this task releases its slot, so queued projects cannot start.

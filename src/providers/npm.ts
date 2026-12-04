@@ -1,11 +1,10 @@
 import { z } from 'zod'
 import type { HttpClient } from '../http.ts'
 import type { Project } from '../model.ts'
-import { copyProject, mergeMetadata, monthly } from '../metadata.ts'
+import { copyProject, date, monthly } from '../metadata.ts'
 import type { ProviderDefinition } from './types.ts'
 import {
   metric,
-  text,
   timestamp,
   nonEmptyStringSchema,
   nonNegativeNumberSchema,
@@ -57,16 +56,10 @@ export const npmDefinition: ProviderDefinition<
   }
 }
 
-const packageSchema = z.object({
-  name: z.string().optional(),
-  description: text,
-  homepage: text,
-  license: z.union([z.string(), z.object({ type: text, url: text })]).nullish()
-})
-const npmSchema = packageSchema
-  .extend({
+const npmSchema = z
+  .object({
+    name: z.string().optional(),
     'dist-tags': z.object({ latest: z.string().optional() }).optional(),
-    versions: z.record(z.string(), z.unknown()).optional(),
     time: z.record(z.string(), z.unknown()).optional()
   })
   .refine((value) => Object.keys(value).length > 0)
@@ -99,13 +92,7 @@ async function collect(encoded: string, http: HttpClient) {
 
 function normalize(info: z.infer<typeof npmSchema>) {
   const version = info['dist-tags']?.latest
-  const selected = version ? info.versions?.[version] : undefined
-  const parsed = packageSchema
-    .refine((value) => Object.keys(value).length > 0)
-    .safeParse(selected === undefined ? info : selected)
-  if (!parsed.success) throw new Error('Invalid registry npm selected version')
   return {
-    latest: parsed.data,
     created: parseTime(info.time?.created),
     modified: parseTime(info.time?.modified),
     published: version ? parseTime(info.time?.[version]) : undefined
@@ -124,13 +111,8 @@ function merge(
   { info, downloads }: Awaited<ReturnType<typeof collect>>
 ): void {
   if (info) {
-    const { latest } = info
-    mergeMetadata(p, {
-      ...latest,
-      license: typeof latest.license === 'string' ? latest.license : undefined,
-      created_at: info.created,
-      updated_at: info.modified
-    })
+    date(p, 'created_at', info.created)
+    date(p, 'updated_at', info.modified)
     if (info.published) p.npm_latest_release_published_at = info.published
   }
   if (downloads) {

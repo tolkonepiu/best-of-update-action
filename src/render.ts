@@ -159,10 +159,11 @@ function row(
     metadata += ` ${href ? `<a href="${html(href)}">${badge}</a>` : badge}`
   }
   const metric = metrics(project, config, now)
+  const displayName = project.name ?? project.github_id
   const width = Math.max(
     config.max_description_length,
     105 -
-      Array.from(project.name).length * 1.3 -
+      Array.from(displayName).length * 1.3 -
       Array.from(metric).length -
       (licenseLength ? licenseLength + 2 : 0) -
       (project.labels?.length ?? 0) * 5
@@ -172,8 +173,8 @@ function row(
   const desc = description(project, config, roundedWidth)
   const href = projectUrl(project, config, presentations)
   const name = href
-    ? `<a href="${html(href)}">${html(project.name)}</a>`
-    : html(project.name)
+    ? `<a href="${html(href)}">${html(displayName)}</a>`
+    : html(displayName)
   const summary = `<b>${name}</b>${metric} - ${desc}${metadata}`
   if (project.resource)
     return `🔗&nbsp;<b>${name}</b>${metric}  ${desc ? `- ${desc}` : ''}${metadata}\n\n`

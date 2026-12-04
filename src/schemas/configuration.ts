@@ -16,8 +16,6 @@ export const configurationSchema = z.strictObject({
   projectrank_community_cap: nonNegativeNumberSchema.default(2),
   min_stars: nonNegativeNumberSchema.default(100),
   require_license: z.boolean().default(true),
-  require_repo: z.boolean().default(false),
-  require_homepage: z.boolean().default(true),
   use_homepage: z.boolean().default(false),
   hide_archived: z.boolean().default(false),
   output_file: nonEmptyStringSchema.default('README.md'),
