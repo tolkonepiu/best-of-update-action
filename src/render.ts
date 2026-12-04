@@ -124,7 +124,6 @@ function row(
   includeHidden = false
 ): string {
   if (
-    project.ignore ||
     project.metadata?.github_unavailable ||
     (!includeHidden && project.show === false)
   )
@@ -147,14 +146,13 @@ function row(
       label: id,
       name: id
     }
-    if (label.ignore) continue
     const image = url(label.image)
     const badge = `<code>${image ? `<img src="${html(image)}" style="display:inline;" width="13" height="13">` : ''}${html(label.name ?? id)}</code>`
     const href = url(label.url)
     metadata += ` ${href ? `<a href="${html(href)}">${badge}</a>` : badge}`
   }
   const metric = metrics(project, config, now)
-  const displayName = project.name ?? project.github_id
+  const displayName = project.name?.trim() ? project.name : project.github_id
   const width = Math.max(
     config.max_description_length,
     105 -
@@ -177,7 +175,7 @@ function row(
   let result = `<details><summary>${summary}</summary>\n\n`
   if (project.group) {
     const children = (project.projects ?? []).filter(
-      (child) => !child.ignore && !child.metadata?.github_unavailable
+      (child) => !child.metadata?.github_unavailable
     )
     const shown = children.filter((child) => child.show !== false)
     const hidden = children.length - shown.length
@@ -258,9 +256,8 @@ export function renderList(
   }
   const displayed = categories.filter(
     (category) =>
-      !category.ignore &&
-      (!(config.hide_empty_categories || category.category === 'others') ||
-        byCategory.has(category.category))
+      !(config.hide_empty_categories || category.category === 'others') ||
+      byCategory.has(category.category)
   )
   const leaves = selected.flatMap((project) =>
     project.group && project.show !== false
@@ -304,7 +301,7 @@ export function renderList(
     if (config.show_labels_in_legend)
       for (const label of document.labels) {
         const image = url(label.image)
-        if (!label.ignore && label.description && image)
+        if (label.description && image)
           result += `- <img src="${html(image)}" style="display:inline;" width="13" height="13">&nbsp; ${text(label.description)}\n`
       }
     result += '\n'

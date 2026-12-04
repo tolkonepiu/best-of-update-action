@@ -177,10 +177,9 @@ export async function run(options: RunOptions): Promise<RunResult> {
     now,
     runAbortController.signal
   )
-  const projects = document.projects.filter((project) => !project.ignore)
   const queue = new PQueue({ concurrency: 4 })
   const enriched = await Promise.all(
-    projects.map((input) =>
+    document.projects.map((input) =>
       queue.add(
         async () => {
           let project = input

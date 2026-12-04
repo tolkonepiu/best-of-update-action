@@ -262,7 +262,7 @@ test('history download-source filtering follows the supplied active registry', (
   })
 })
 
-test('changes flatten eligible grouped children only, cap directions, ignore >10, no mutation', () => {
+test('changes flatten eligible grouped children only, cap directions, skip >10, no mutation', () => {
   const visible: Project[] = [
     {
       name: 'Group',

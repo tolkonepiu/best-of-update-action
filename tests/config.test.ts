@@ -145,24 +145,26 @@ projects:
   assert.ok(text.includes('group_id: MyGroup'))
 })
 
-test('ignored groups and categories propagate once while unavailable groups do not ignore healthy children', () => {
+test('reject unknown fields on groups, categories and labels', () => {
+  for (const text of [
+    'projects: [{github_id: owner/group, group: true, group_id: g, unknown_key: true}]',
+    'categories: [{category: demo, title: Demo, unknown_key: true}]\nprojects: []',
+    'labels: [{label: demo, unknown_key: true}]\nprojects: []'
+  ])
+    assert.throws(() => parseDocument(text), /Unrecognized key.*unknown_key/)
+})
+
+test('hidden and unavailable groups retain healthy children and references during flattening', () => {
   const parsed = parseDocument(`
-categories: [{category: omitted, title: Omitted, ignore: true}]
+categories: [{category: demo, title: Demo}]
+labels: [{label: demo}]
 projects:
-  - group: true
-    github_id: owner/ignored
-    group_id: Ignored
-    ignore: true
-    star_count: invalid
-  - name: Ignored child
-    github_id: owner/ignored-child
-    group_id: IGNORED
-  - name: Category group
-    github_id: owner/category
+  - github_id: owner/hidden
     group: true
-    group_id: Category
-    category: omitted
-    projects: [{name: Category child, github_id: owner/category-child}]
+    group_id: Hidden
+    category: demo
+    show: false
+    projects: [{github_id: owner/hidden-child, labels: [demo]}]
   - name: Unavailable group
     github_id: owner/unavailable
     group: true
@@ -170,12 +172,13 @@ projects:
     metadata: {github_unavailable: not_found}
     projects: [{name: Healthy child, github_id: owner/healthy-child}]
 `)
-  for (const name of ['Ignored child', 'Category group', 'Category child'])
-    assert.equal(parsed.projects.find((p) => p.name === name)?.ignore, true)
-  assert.equal(
-    parsed.projects.find((p) => p.name === 'Healthy child')?.ignore,
-    undefined
-  )
+  assert.equal(parsed.projects.length, 4)
+  assert.equal(parsed.projects[0].show, false)
+  assert.equal(parsed.projects[1].show, undefined)
+  assert.equal(parsed.projects[1].group_id, 'hidden')
+  assert.deepEqual(parsed.projects[1].labels, ['demo'])
+  assert.equal(parsed.projects[3].group_id, 'unavailable')
+  assert.equal(parsed.projects[3].show, undefined)
 })
 
 test('reject invalid YAML, roots, config and scalar types', () => {
@@ -215,7 +218,6 @@ test('schemas validate recursive records and typed metadata while preserving cus
     group: true,
     group_id: 'MyGroup',
     projects: [
-      { github_id: 'owner/ignored', ignore: true, star_count: -1 },
       {
         name: 'Child',
         github_id: 'owner/child',
@@ -381,13 +383,9 @@ test('reject GitHub-owned project fields and the removed homepage filter in YAML
   )
 })
 
-test('ignore projects before metadata validation; preserve extras without changing show/resource', () => {
+test('preserve custom metadata without changing show/resource', () => {
   const parsed = parseDocument(`
 projects:
-  - ignore: true
-    github_id: owner/ignored
-    unknown_field: ignored
-    star_count: -9
   - name: demo
     github_id: owner/repo
     show: true
@@ -440,11 +438,7 @@ projects:
       ['owner/another', 'Owner/Repo']
     ]
   )
-  for (const entry of [
-    '{name: Only a name}',
-    '{npm_id: only-a-package}',
-    '{ignore: true}'
-  ])
+  for (const entry of ['{name: Only a name}', '{npm_id: only-a-package}'])
     assert.throws(() => parseDocument(`projects: [${entry}]`), /github_id/)
   assert.throws(
     () =>
@@ -458,4 +452,43 @@ projects:
 `),
     /Duplicate GitHub ID: owner\/repo/
   )
+})
+
+test('YAML normalizes absent, null and blank names/descriptions without trimming nonblank text', () => {
+  for (const value of [undefined, null, '', ' \t\n ', '  Keep this text  ']) {
+    const text = JSON.stringify({
+      projects: [
+        {
+          github_id: 'Owner/Group',
+          group: true,
+          group_id: 'group',
+          name: value,
+          description: value,
+          projects: [
+            { github_id: 'Owner/Child', name: value, description: value }
+          ]
+        }
+      ]
+    })
+    const { projects } = parseDocument(text)
+    for (const project of projects) {
+      const expected =
+        typeof value === 'string' && value.trim() ? value : undefined
+      assert.equal(project.name, expected ?? project.github_id)
+      assert.equal(project.description, expected)
+    }
+  }
+  for (const field of ['name', 'description'])
+    for (const value of [1, false, [], {}])
+      assert.throws(() =>
+        parseDocument(
+          JSON.stringify({
+            projects: [{ github_id: 'owner/demo', [field]: value }]
+          })
+        )
+      )
+  for (const field of ['category', 'group_id', 'license_note'])
+    assert.throws(() =>
+      parseDocument(`projects: [{github_id: owner/demo, ${field}: null}]`)
+    )
 })

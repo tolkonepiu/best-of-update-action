@@ -115,8 +115,8 @@ projects:
 
 `projects` must be an array; an empty array is valid. Every entry requires a
 `github_id` in `owner/repo` form, not a URL. GitHub IDs identify projects and
-must be unique among non-ignored entries, ignoring case. The optional `name`
-is a display label that defaults to `github_id` and need not be unique.
+must be unique ignoring case. The optional `name` is a display label that
+defaults to `github_id` when omitted or blank and need not be unique.
 Category and label references must be declared.
 Entries without a category belong to `others`.
 Unknown project keys are rejected; place custom data inside `metadata`.
@@ -181,8 +181,8 @@ timestamp are manual-only metrics.
 The `homepage`, `license`, and `license_url` fields come only from GitHub.
 They are stored in CSV history when available, not accepted in project YAML.
 An optional `description` in project YAML takes precedence over the GitHub
-repository description. If both are missing, the description stays unset;
-package registries do not supply a fallback.
+repository description. Blank values are treated as unset. If neither source
+supplies a description, package registries do not fill it in.
 
 License badges link to the license file URL reported by GitHub; without one,
 the label is plain text. Labels use `Unlicensed`,

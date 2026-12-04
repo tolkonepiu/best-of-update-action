@@ -67,11 +67,6 @@ export function parseDocument(
       const groupId = project.group_id ?? parentGroup
       if (groupId !== undefined) project.group_id = groupId.toLowerCase()
       project.category ??= 'others'
-      if (project.ignore) {
-        all.push(project)
-        if (project.group && project.group_id) groups.add(project.group_id)
-        continue
-      }
       const repoId = project.github_id.toLowerCase()
       if (repoIds.has(repoId))
         throw new Error(`Duplicate GitHub ID: ${project.github_id}`)
@@ -90,7 +85,6 @@ export function parseDocument(
   }
   collect(projects)
   for (const project of all) {
-    if (project.ignore) continue
     if (project.group_id && !groups.has(project.group_id))
       throw new Error(`Missing group: ${project.group_id}`)
     if (
@@ -102,27 +96,6 @@ export function parseDocument(
       if (!labels.some((entry) => entry.label === label))
         throw new Error(`Unknown label: ${label}`)
     }
-  }
-  const ignoredCategories = new Set(
-    categories
-      .filter((category) => category.ignore)
-      .map((category) => category.category)
-  )
-  const ignoredGroups = new Set(
-    all
-      .filter(
-        (project) =>
-          project.group &&
-          (project.ignore || ignoredCategories.has(project.category!))
-      )
-      .map((project) => project.group_id)
-  )
-  for (const project of all) {
-    if (
-      ignoredCategories.has(project.category!) ||
-      (project.group_id && ignoredGroups.has(project.group_id))
-    )
-      project.ignore = true
   }
   document.projects = all
   return document

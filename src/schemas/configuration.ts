@@ -43,8 +43,7 @@ export const configurationSchema = z.strictObject({
 export const categorySchema = z.strictObject({
   category: nonEmptyStringSchema,
   title: nonEmptyStringSchema,
-  subtitle: nonEmptyStringSchema.optional(),
-  ignore: z.boolean().optional()
+  subtitle: nonEmptyStringSchema.optional()
 })
 
 export const labelSchema = z.strictObject({
@@ -52,6 +51,5 @@ export const labelSchema = z.strictObject({
   name: nonEmptyStringSchema.optional(),
   image: nonEmptyStringSchema.optional(),
   description: nonEmptyStringSchema.optional(),
-  ignore: z.boolean().optional(),
   url: nonEmptyStringSchema.optional()
 })

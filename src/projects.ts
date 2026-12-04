@@ -115,7 +115,7 @@ const dates = [
 ] as const
 
 function eligible(project: Project, config: Config, now: Date): boolean {
-  if (project.ignore || project.show === false) return false
+  if (project.show === false) return false
   if (config.hide_archived && project.archived === true) return false
   if ((project.description?.length ?? 0) < config.min_description_length)
     return false
@@ -253,7 +253,7 @@ export function prepareProjects(
 
 export function groupProjects(projects: Project[]): Project[] {
   const eligible = projects.filter(
-    (project) => !project.ignore && !project.metadata?.github_unavailable
+    (project) => !project.metadata?.github_unavailable
   )
   const groups = new Map(
     eligible

@@ -186,6 +186,19 @@ test('a short YAML description wins over the GitHub description', async () => {
   assert.equal((await source.enrich(configured, now)).description, 'CLI tool')
 })
 
+test('blank YAML descriptions use the GitHub description', async () => {
+  const source = provider({ fetch: fixture() })
+  for (const value of ['', "''", "'   '", 'null']) {
+    const [configured] = parseDocument(
+      `projects:\n  - github_id: owner/repo\n    description: ${value}`
+    ).projects
+    assert.equal(
+      (await source.enrich(configured, now)).description,
+      'Repository description'
+    )
+  }
+})
+
 test('missing and blank GitHub descriptions stay unset', async () => {
   for (const description of [null, '', ' \t ']) {
     const source = provider({

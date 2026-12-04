@@ -37,7 +37,7 @@ function prepareProjects(
     JSON.stringify({
       projects,
       categories: [
-        { category: 'skip', title: 'Skip', ignore: true },
+        { category: 'skip', title: 'Skip' },
         { category: 'one', title: 'One' }
       ]
     })
@@ -468,14 +468,6 @@ test('filters apply to zero values, resources, explicit show, and required field
       project.name
     )
   assert.equal(
-    prepareFlatProjects(
-      [{ github_id: 'example/ignored', name: 'ignored', ignore: true }],
-      config,
-      now
-    )[0]!.show,
-    false
-  )
-  assert.equal(
     prepareProjects(
       [{ github_id: 'example/unknown-stars', name: 'unknown stars' }],
       { ...config, min_stars: 1 },
@@ -618,8 +610,8 @@ test('group sums once, oldest/newest dates, case-insensitive refs and eligible c
       show: false
     },
     {
-      github_id: 'example/ignored-category',
-      name: 'Ignored category',
+      github_id: 'example/other-category',
+      name: 'Other category',
       category: 'skip'
     }
   ]
@@ -634,7 +626,7 @@ test('group sums once, oldest/newest dates, case-insensitive refs and eligible c
   const visible = visibleProjects(groupProjects(result))
   assert.deepEqual(
     visible.map((project) => project.name),
-    ['Group']
+    ['Group', 'Other category']
   )
   assert.deepEqual(
     visible[0]!.projects!.map((project) => project.name).sort(),

@@ -464,7 +464,7 @@ export class GitHubProvider {
           `GitHub repository ${p.github_id} has root ${file} but no ${field}; registry downloads are not collected`
         )
     p.github_url = `https://github.com/${project.github_id}`
-    if (p.description === undefined && r.description?.trim())
+    if (!p.description?.trim() && r.description?.trim())
       p.description = r.description
     p.homepage = validUrl(r.homepage) ? r.homepage : undefined
     p.license = r.license?.trim() || undefined

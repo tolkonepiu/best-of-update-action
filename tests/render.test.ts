@@ -51,6 +51,20 @@ function document(projects: Project[] = []): ProjectDocument {
   }
 }
 
+test('empty display names use the GitHub ID in the list and changes', () => {
+  const doc = document()
+  for (const name of [undefined, '', ' \t ']) {
+    const project = { github_id: 'owner/repo', name }
+    const expected = '<a href="https://github.com/owner/repo">owner/repo</a>'
+    assert.ok(renderList(doc, [project], { now }).includes(expected))
+    assert.ok(
+      renderChanges({ up: [], down: [], added: [project] }, doc, now).includes(
+        expected
+      )
+    )
+  }
+})
+
 test('list options: categories, TOC, legend, labels, status, description, install, trusted templates', () => {
   const doc = document()
   doc.configuration.category_heading = 'robust'

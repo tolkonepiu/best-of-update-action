@@ -32,7 +32,6 @@ export function getChanges(
     for (const project of [...(heading.projects ?? []), heading]) {
       if (
         project.resource ||
-        project.ignore ||
         project.show === false ||
         project.metadata?.github_unavailable
       )

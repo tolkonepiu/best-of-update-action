@@ -93,7 +93,6 @@ function commonFields(dateSchema: z.ZodType<string>, mode: SchemaMode) {
     group: flag,
     group_id: text,
     show: flag,
-    ignore: flag,
     created_at: date,
     updated_at: date,
     last_commit_pushed_at: date,
@@ -184,10 +183,19 @@ export function createProjectSchemas<const D extends ProviderDefinitions>(
 } {
   const shape = projectFields(yamlDateSchema, registry)
   const fields = z.object(shape) as z.ZodObject<ProjectShape<D>>
+  const optionalText = z.preprocess(
+    (value) =>
+      value === null || (typeof value === 'string' && !value.trim())
+        ? undefined
+        : value,
+    nonEmptyStringSchema.optional()
+  )
   const project = (
     z
       .strictObject({
         ...shape,
+        name: optionalText,
+        description: optionalText,
         projects: z.lazy(() => projects).optional()
       })
       .omit({
@@ -199,35 +207,7 @@ export function createProjectSchemas<const D extends ProviderDefinitions>(
     ...item,
     name: item.name ?? item.github_id
   }))
-  // Keep only ignored group identities for propagation; their metadata is never validated.
-  const projects: z.ZodType<ProjectFor<D>[]> = z
-    .array(
-      z.union([
-        z.looseObject({ github_id: githubIdSchema, ignore: z.literal(true) }),
-        project
-      ])
-    )
-    .transform((items) =>
-      items.flatMap((item) => {
-        if (!('ignore' in item) || item.ignore !== true)
-          return [item as ProjectFor<D>]
-        if (
-          'group' in item &&
-          item.group === true &&
-          'group_id' in item &&
-          typeof item.group_id === 'string'
-        )
-          return [
-            {
-              github_id: item.github_id,
-              group: true,
-              group_id: item.group_id,
-              ignore: true
-            } as unknown as ProjectFor<D>
-          ]
-        return []
-      })
-    )
+  const projects: z.ZodType<ProjectFor<D>[]> = z.array(project)
   return { fields, project, projects }
 }
 
