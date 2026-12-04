@@ -12,7 +12,7 @@ export const historyCsvSchema = z.array(z.record(z.string(), z.string()))
 export function createHistoryRecordSchema<const D extends ProviderDefinitions>(
   registry: D
 ): z.ZodType<ProjectFor<D>> {
-  return z.looseObject(
+  return z.object(
     projectFields(historyDateSchema, registry, 'history')
   ) as unknown as z.ZodType<ProjectFor<D>>
 }

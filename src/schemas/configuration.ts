@@ -35,13 +35,6 @@ export const configurationSchema = z.strictObject({
   hide_project_license: z.boolean().default(false),
   show_labels_in_legend: z.boolean().default(true),
   hide_license_risk: z.boolean().default(false),
-  extension_script: z
-    .null({
-      error:
-        'extension_script is removed; migrate Python extensions into this TypeScript action'
-    })
-    .default(null),
-  output_generator: z.literal('markdown-list').default('markdown-list'),
   allowed_licenses: z
     .array(nonEmptyStringSchema)
     .default(() => [...defaultAllowedLicenses])

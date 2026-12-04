@@ -22,48 +22,30 @@ export {
 
 export const downloadSourceSchema =
   createDownloadSourceSchema(providerDefinitions)
-export const releaseDownloadsSchema = z.discriminatedUnion('status', [
-  z.strictObject({
-    status: z.literal('complete'),
-    total: nonNegativeNumberSchema,
-    monthly: nonNegativeNumberSchema.optional()
-  }),
-  z.strictObject({ status: z.literal('incomplete') })
-])
-
-export const licenseInfoSchema = z.discriminatedUnion('status', [
-  z.strictObject({
-    status: z.literal('spdx'),
-    expression: nonEmptyStringSchema,
-    raw: nonEmptyStringSchema,
-    url: nonEmptyStringSchema.optional()
-  }),
-  z.strictObject({
-    status: z.literal('custom'),
-    raw: nonEmptyStringSchema,
-    url: nonEmptyStringSchema
-  }),
-  z.strictObject({
-    status: z.literal('unknown'),
-    raw: nonEmptyStringSchema,
-    url: nonEmptyStringSchema.optional()
-  }),
-  z.strictObject({
-    status: z.literal('none'),
-    url: nonEmptyStringSchema.optional()
-  })
-])
 
 function createProjectMetadataSchema<D extends ProviderDefinitions>(
-  registry: D
+  registry: D,
+  mode: SchemaMode = 'input'
 ) {
+  const source = createDownloadSourceSchema(registry)
+  const downloads = z.partialRecord(source, nonNegativeNumberSchema).optional()
   return z.looseObject({
-    monthly_download_sources: z
-      .partialRecord(
-        createDownloadSourceSchema(registry),
-        nonNegativeNumberSchema
-      )
-      .optional(),
+    monthly_download_sources:
+      mode === 'history'
+        ? z.preprocess(
+            (value) =>
+              value !== null &&
+              typeof value === 'object' &&
+              !Array.isArray(value)
+                ? Object.fromEntries(
+                    Object.entries(value).filter(
+                      ([key]) => source.safeParse(key).success
+                    )
+                  )
+                : value,
+            downloads
+          )
+        : downloads,
     dockerhub_star_contribution: nonNegativeNumberSchema.optional(),
     github_unavailable: z.enum(['not_found', 'blocked']).optional(),
     github_block_reason: z.enum(['dmca', 'tos', 'legal', 'other']).optional(),
@@ -79,7 +61,7 @@ function metadataField<D extends ProviderDefinitions>(
   mode: SchemaMode
 ) {
   return historyField(
-    createProjectMetadataSchema(registry).optional(),
+    createProjectMetadataSchema(registry, mode).optional(),
     mode,
     'json'
   )
@@ -102,12 +84,10 @@ function commonFields(dateSchema: z.ZodType<string>, mode: SchemaMode) {
       'labels'
     ),
     homepage: text,
-    docs_url: text,
     license: text,
     license_url: text,
     license_scope: text,
     license_note: text,
-    license_info: historyField(licenseInfoSchema.optional(), mode, 'json'),
     resource: flag,
     monorepo: flag,
     group: flag,
@@ -136,22 +116,7 @@ function commonFields(dateSchema: z.ZodType<string>, mode: SchemaMode) {
     projectrank_placing: count,
     trending: historyField(z.number().optional(), mode, 'number'),
     new_addition: flag,
-    archived: flag,
-    disabled: flag,
-    helm_id: text,
-    helm_url: text,
-    brew_id: text,
-    brew_url: text,
-    apt_id: text,
-    apt_url: text,
-    yum_id: text,
-    yum_url: text,
-    snap_id: text,
-    snap_url: text,
-    dnf_id: text,
-    dnf_url: text,
-    yay_id: text,
-    yay_url: text
+    archived: flag
   }
 }
 

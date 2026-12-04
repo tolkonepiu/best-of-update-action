@@ -67,7 +67,6 @@ test('list options: categories, TOC, legend, labels, status, description, instal
         license: 'MIT OR Apache-2.0',
         labels: ['safe'],
         npm_id: 'tool',
-        maven_id: 'org.example:tool',
         star_count: 12,
         projectrank: 20,
         projectrank_placing: 1,
@@ -90,7 +89,6 @@ test('list options: categories, TOC, legend, labels, status, description, instal
   assert.match(output, /🥇20 ·  ⭐ 12 · 🐣/)
   assert.match(output, /A useful café with a very long description/)
   assert.match(output, /npm install tool/)
-  assert.match(output, /<groupId>org.example<\/groupId>/)
   assert.ok(output.includes('MIT OR Apache-2.0'))
   assert.ok(!output.includes('spdx.org/licenses/'))
   assert.ok(output.endsWith('Footer 1'))
@@ -681,39 +679,20 @@ test('registry presentation preserves provider links, metrics and install comman
         pypi_id: 'pkg',
         pypi_monthly_downloads: 1200,
         pypi_dependent_project_count: 7,
-        conda_id: 'channel/pkg',
-        conda_total_downloads: 2300,
         npm_id: '@scope/pkg',
         npm_monthly_downloads: 3400,
-        maven_id: 'org.example:pkg',
-        maven_dependent_project_count: 8,
         dockerhub_id: 'owner/pkg',
         dockerhub_pulls: 4500,
-        dockerhub_stars: 6,
-        cargo_id: 'pkg',
-        cargo_monthly_downloads: 5600,
-        go_id: 'example.org/pkg',
-        go_dependent_project_count: 9,
-        greasy_fork_id: '42',
-        greasy_fork_total_installs: 6700,
-        greasy_fork_fan_score: 10,
-        greasy_fork_code_url: 'https://example.org/script.user.js'
+        dockerhub_stars: 6
       }
     ],
     { now }
   )
   for (const expected of [
     '[PyPi](https://pypi.org/project/pkg/) (📥 1.2K / month · 📦 7)',
-    '[Conda](https://anaconda.org/channel/pkg) (📥 2.3K)',
     '[npm](https://www.npmjs.com/package/%40scope/pkg) (📥 3.4K / month)',
-    '[Maven](https://central.sonatype.com/artifact/org.example/pkg) (📦 8)',
     '[Docker Hub](https://hub.docker.com/r/owner/pkg) (📥 4.5K · ⭐ 6)',
-    '[Cargo](https://crates.io/crates/pkg) (📥 5.6K / month)',
-    '[Go](https://pkg.go.dev/example.org/pkg) (📦 9)',
-    '[Greasy Fork](https://greasyfork.org/scripts/42) (📥 6.7K (total) · 🌟 10)',
-    'conda install -c channel pkg',
-    'docker pull owner/pkg',
-    '[42](<https://example.org/script.user.js>)'
+    'docker pull owner/pkg'
   ])
     assert.ok(output.includes(expected), expected)
 })

@@ -8,15 +8,19 @@ import type {
 } from './schemas/configuration.ts'
 import type {
   downloadSourceSchema,
-  licenseInfoSchema,
   projectFieldsSchema,
-  projectMetadataSchema,
-  releaseDownloadsSchema
+  projectMetadataSchema
 } from './schemas/project.ts'
 
-export type LicenseInfo = z.infer<typeof licenseInfoSchema>
+export type LicenseInfo =
+  | { status: 'spdx'; expression: string; raw: string; url?: string }
+  | { status: 'custom'; raw: string; url: string }
+  | { status: 'unknown'; raw: string; url?: string }
+  | { status: 'none'; url?: string }
 export type DownloadSource = z.infer<typeof downloadSourceSchema>
-export type ReleaseDownloads = z.infer<typeof releaseDownloadsSchema>
+export type ReleaseDownloads =
+  | { status: 'complete'; total: number; monthly?: number }
+  | { status: 'incomplete' }
 export type ProjectMetadata = z.infer<typeof projectMetadataSchema>
 
 export interface Project extends z.infer<typeof projectFieldsSchema> {

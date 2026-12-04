@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { defaultConfig, parseDocument } from '../src/config.ts'
-import { z } from 'zod'
-import {
-  projectFields,
-  projectSchema,
-  yamlDateSchema
-} from '../src/schemas/project.ts'
+import { projectSchema, yamlDateSchema } from '../src/schemas/project.ts'
+import { createHistoryRecordSchema } from '../src/schemas/history.ts'
+import { providerDefinitions } from '../src/providers/index.ts'
 
 test('legacy defaults, render options and explicit zero/null are preserved', () => {
   assert.equal(defaultConfig.min_projectrank, 12)
@@ -271,11 +268,7 @@ test('schemas validate recursive records and typed metadata while preserving cus
 test('history can reuse project fields without imposing YAML timestamp syntax', () => {
   const pandasDate = '2026-12-03 12:34:56+00:00'
   assert.equal(yamlDateSchema.safeParse(pandasDate).success, false)
-  const historyFields = z.looseObject(
-    projectFields(
-      z.string().refine((value) => Number.isFinite(Date.parse(value)))
-    )
-  )
+  const historyFields = createHistoryRecordSchema(providerDefinitions)
   const parsed = historyFields.parse({
     name: 'demo',
     github_id: 'owner/demo',
@@ -283,7 +276,7 @@ test('history can reuse project fields without imposing YAML timestamp syntax', 
     custom_csv_column: 'preserved'
   })
   assert.equal(parsed.created_at, pandasDate)
-  assert.equal(parsed.custom_csv_column, 'preserved')
+  assert.ok(!Object.hasOwn(parsed, 'custom_csv_column'))
   assert.equal(
     historyFields.safeParse({ github_id: 'owner/demo', star_count: -1 })
       .success,
@@ -291,14 +284,57 @@ test('history can reuse project fields without imposing YAML timestamp syntax', 
   )
 })
 
-test('reject removed extensions with migration guidance', () => {
-  assert.throws(
-    () =>
+test('reject removed configuration options even with their former defaults', () => {
+  for (const option of [
+    'extension_script: custom.py',
+    'extension_script: null',
+    'output_generator: markdown-list'
+  ])
+    assert.throws(
+      () => parseDocument(`configuration: {${option}}\nprojects: []`),
+      /Unrecognized key/
+    )
+  assert.ok(!Object.hasOwn(defaultConfig, 'extension_script'))
+  assert.ok(!Object.hasOwn(defaultConfig, 'output_generator'))
+})
+
+test('reject removed provider and legacy project fields at every nesting level', () => {
+  const fields = [
+    'docs_url',
+    'license_info',
+    'disabled',
+    'cargo_id',
+    'conda_id',
+    'greasy_fork_id',
+    'maven_id',
+    'go_id',
+    ...['helm', 'brew', 'apt', 'yum', 'snap', 'dnf', 'yay'].flatMap(
+      (prefix) => [`${prefix}_id`, `${prefix}_url`]
+    )
+  ]
+  for (const field of fields) {
+    for (const project of [
+      `{github_id: owner/demo, ${field}: old}`,
+      `{github_id: owner/group, projects: [{github_id: owner/demo, ${field}: old}]}`
+    ])
+      assert.throws(
+        () => parseDocument(`projects: [${project}]`),
+        new RegExp(`Unrecognized key.*${field}`)
+      )
+  }
+  for (const source of [
+    'cargo',
+    'conda',
+    'greasy_fork',
+    'maven',
+    'go',
+    'unknown'
+  ])
+    assert.throws(() =>
       parseDocument(
-        'configuration: {extension_script: custom.py}\nprojects: []'
-      ),
-    /removed.*TypeScript/
-  )
+        `projects: [{github_id: owner/demo, metadata: {monthly_download_sources: {${source}: 1}}}]`
+      )
+    )
 })
 
 test('reject unknown project fields at every nesting level', () => {

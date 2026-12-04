@@ -6,7 +6,6 @@ import {
   licensePresentation,
   normalizeLicense
 } from '../src/licenses.ts'
-import { licenseInfoSchema } from '../src/schemas/project.ts'
 import { html } from '../src/escape.ts'
 import type { Project } from '../src/model.ts'
 
@@ -39,34 +38,6 @@ test('normalize SPDX without silently changing version ambiguity', () => {
   })
   assert.equal(normalizeLicense('MIT AND garbage').status, 'unknown')
   assert.equal(normalizeLicense('LicenseRef-component').status, 'spdx')
-})
-
-test('license state schemas reject impossible combinations', () => {
-  for (const info of [
-    { status: 'spdx', raw: 'MIT' },
-    { status: 'spdx', expression: 'MIT' },
-    { status: 'custom', raw: 'custom' },
-    { status: 'unknown', url: 'https://example.com/license' },
-    { status: 'none', expression: 'MIT' },
-    {
-      status: 'custom',
-      raw: 'custom',
-      url: 'https://example.com/license',
-      expression: 'MIT'
-    }
-  ])
-    assert.equal(licenseInfoSchema.safeParse(info).success, false)
-  for (const value of [
-    'MIT',
-    'NOASSERTION',
-    undefined,
-    'https://example.com/license'
-  ]) {
-    assert.equal(
-      licenseInfoSchema.safeParse(normalizeLicense(value)).success,
-      true
-    )
-  }
 })
 
 test('vague license families remain unknown without inferred versions or rights', () => {

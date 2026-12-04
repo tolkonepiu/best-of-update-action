@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { defaultConfig, parseDocument } from '../src/config.ts'
 import {
-  calculateProjectRank,
   calculateProjectScore,
   groupProjects,
   prepareProjects as prepareFlatProjects,
@@ -23,6 +22,10 @@ const config: Config = {
 
 function approximately(actual: number, expected: number): void {
   assert.ok(Math.abs(actual - expected) < 1e-12, `${actual} ≈ ${expected}`)
+}
+
+function preparedRank(project: Project): number | undefined {
+  return prepareFlatProjects([project], defaultConfig, now)[0]!.projectrank
 }
 
 function prepareProjects(
@@ -61,7 +64,6 @@ test('grouped fractional score matches the formula and rounds only the final ran
     contributor_count: 1000,
     commit_count: 1000,
     watchers_count: 1000,
-    greasy_fork_fan_score: 1000,
     closed_issue_count: 1000,
     monthly_downloads: 1000,
     recent_commit_count: 1000
@@ -69,34 +71,25 @@ test('grouped fractional score matches the formula and rounds only the final ran
   const expected =
     0.645 * (3 * Math.log1p(1000) + Math.log1p(2000) + 3 + 2 + 0.75 * 8)
   approximately(calculateProjectScore(project, now), expected)
-  assert.equal(calculateProjectRank(project, now), Math.round(expected))
+  assert.equal(preparedRank(project), Math.round(expected))
   approximately(
-    calculateProjectScore(
-      { ...project, commit_count: 0, greasy_fork_fan_score: 0 },
-      now
-    ),
+    calculateProjectScore({ ...project, commit_count: 0 }, now),
     expected
   )
   assert.equal(
-    calculateProjectRank(
-      { github_id: 'example/missing', name: 'missing' },
-      now
-    ),
+    preparedRank({ github_id: 'example/missing', name: 'missing' }),
     0
   )
   assert.equal(
-    calculateProjectRank(
-      {
-        github_id: 'example/zero',
-        name: 'zero',
-        star_count: 0,
-        watchers_count: 0
-      },
-      now
-    ),
+    preparedRank({
+      github_id: 'example/zero',
+      name: 'zero',
+      star_count: 0,
+      watchers_count: 0
+    }),
     0
   )
-  assert.equal(calculateProjectRank({ ...project, resource: true }, now), 0)
+  assert.equal(preparedRank({ ...project, resource: true }), 0)
 })
 
 test('unknown and measured zero metrics have no penalties; activity and monorepos are capped', () => {
@@ -178,10 +171,9 @@ test('adoption counts registry sources once, excludes GitHub when a registry is 
   approximately(
     score({
       npm_monthly_downloads: 10,
-      pypi_monthly_downloads: 20,
-      cargo_monthly_downloads: 30
+      pypi_monthly_downloads: 20
     }),
-    Math.log1p(60)
+    Math.log1p(30)
   )
   approximately(score({ monthly_downloads: 25 }), Math.log1p(25))
   approximately(
@@ -194,10 +186,10 @@ test('adoption counts registry sources once, excludes GitHub when a registry is 
   approximately(
     score({
       metadata: {
-        monthly_download_sources: { conda: 20, dockerhub: 30, github: 1000 }
+        monthly_download_sources: { dockerhub: 30, github: 1000 }
       }
     }),
-    Math.log1p(50)
+    Math.log1p(30)
   )
 })
 

@@ -20,7 +20,6 @@ import type { Project } from '../src/model.ts'
 import { githubDefinition } from '../src/providers/github.ts'
 import { npmDefinition } from '../src/providers/npm.ts'
 import { pypiDefinition } from '../src/providers/pypi.ts'
-import { cargoDefinition } from '../src/providers/cargo.ts'
 import type { RunOptions } from '../src/runner.ts'
 
 const now = new Date('2026-12-03T12:00:00Z')
@@ -970,7 +969,7 @@ test('an exhausted registry 429 preserves outputs and names the project and prov
     path.join(root, 'projects.yaml'),
     fixture.replaceAll(
       /    github_id: example\/([^\n]+)/g,
-      '    github_id: example/$1\n    cargo_id: $1'
+      '    github_id: example/$1\n    npm_id: $1'
     )
   )
   await writeFile(path.join(root, 'README.md'), 'Published README\n')
@@ -988,10 +987,10 @@ test('an exhausted registry 429 preserves outputs and names the project and prov
       now,
       providers: [
         {
-          ...cargoDefinition,
+          ...npmDefinition,
           enrich: async (project) => {
             await http.getJson(
-              `https://crates.io/api/v1/crates/${project.name}`,
+              `https://registry.npmjs.org/${project.name}`,
               z.object({})
             )
             return project
@@ -1001,8 +1000,8 @@ test('an exhausted registry 429 preserves outputs and names the project and prov
     }),
     (error) => {
       assert.ok(error instanceof Error)
-      assert.match(error.message, /"example\/(visible|excluded)" via cargo/)
-      assert.match(error.message, /crates\.io/)
+      assert.match(error.message, /"example\/(visible|excluded)" via npm/)
+      assert.match(error.message, /registry\.npmjs\.org/)
       assert.match(String(error.cause), /HTTP 429/)
       return true
     }

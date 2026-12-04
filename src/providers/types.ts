@@ -1,15 +1,12 @@
-import type { providerDefinitions } from './index.ts'
 import type { Project } from '../model.ts'
 import type { z } from 'zod'
 import type { HttpClient } from '../http.ts'
 
-export type ProviderId = (typeof providerDefinitions)[number]['id']
 export type SchemaMode = 'input' | 'history'
 
 export interface ProviderContext {
   now: Date
   http: HttpClient
-  warn?: (message: string) => void
   signal?: AbortSignal
   github: { enrich(project: Project, now: Date): Promise<Project> }
 }
@@ -22,7 +19,6 @@ export interface PresentationValues {
   id?: string
   url?: string
   metrics: readonly PresentationMetric[]
-  installUrl?: string
 }
 
 export interface ProviderPresentation<P extends Project = Project> {

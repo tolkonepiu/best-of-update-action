@@ -34,13 +34,12 @@ import {
   historyField
 } from '../schemas/scalars.ts'
 
-function githubFields(date: z.ZodType<string>, mode: 'input' | 'history') {
+function githubFields(_date: z.ZodType<string>, mode: 'input' | 'history') {
   const count = historyField(nonNegativeNumberSchema.optional(), mode, 'number')
   return {
     github_url: nonEmptyStringSchema.optional(),
     github_release_downloads: count,
-    github_dependent_project_count: count,
-    github_latest_release_published_at: date.optional()
+    github_dependent_project_count: count
   }
 }
 

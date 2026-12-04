@@ -4,8 +4,6 @@ import {
   createProviderContext,
   providerDefinitions
 } from '../src/providers/index.ts'
-import { parseDocument } from '../src/config.ts'
-import { mavenDefinition } from '../src/providers/maven.ts'
 import type { Dependencies } from '../src/http.ts'
 import type { Project } from '../src/model.ts'
 import { defaultConfig } from '../src/config.ts'
@@ -33,17 +31,7 @@ test('definitions expose deterministic collection order and shared ID selection'
   const providers = providerDefinitions
   assert.deepEqual(
     providers.map((provider) => provider.id),
-    [
-      'github',
-      'npm',
-      'pypi',
-      'cargo',
-      'conda',
-      'dockerhub',
-      'greasy_fork',
-      'maven',
-      'go'
-    ]
+    ['github', 'npm', 'pypi', 'dockerhub']
   )
   assert.equal(
     providers.every(
@@ -79,14 +67,6 @@ test('provider context shares run-local HTTP and GitHub state without global cac
   assert.equal(first.now, now)
   assert.notEqual(first.http, second.http)
   assert.notEqual(first.github, second.github)
-  assert.equal(
-    providerDefinitions.find((p) => p.id === 'go')?.enrich,
-    undefined
-  )
-  assert.equal(
-    providerDefinitions.find((p) => p.id === 'maven')?.enrich,
-    undefined
-  )
 })
 test('scoped npm ID encoded at fixed origins; package license never overrides GitHub', async () => {
   const urls: string[] = []
@@ -119,14 +99,7 @@ test('scoped npm ID encoded at fixed origins; package license never overrides Gi
   )
 })
 
-for (const source of [
-  'npm',
-  'pypi',
-  'cargo',
-  'conda',
-  'dockerhub',
-  'greasy_fork'
-] as const) {
+for (const source of ['npm', 'pypi', 'dockerhub'] as const) {
   test(`${source} ignores remote description/homepage/license and preserves project metadata`, async () => {
     for (const fields of [
       { homepage: 'https://registry.example.org', license: 'Apache-2.0' },
@@ -151,10 +124,7 @@ for (const source of [
           versions: { '1.0.0': info }
         },
         pypi: { info },
-        cargo: { crate: info, versions: [{ license: fields.license }] },
-        conda: info,
-        dockerhub: info,
-        greasy_fork: info
+        dockerhub: info
       }[source]
       for (const githubMetadata of [
         {},
@@ -168,7 +138,7 @@ for (const source of [
       ]) {
         const project: Project = {
           github_id: 'example/test',
-          [`${source}_id`]: source === 'greasy_fork' ? '123' : 'test',
+          [`${source}_id`]: 'test',
           ...githubMetadata
         }
         const original = structuredClone(project)
@@ -241,7 +211,7 @@ test('source accumulation adds once and retains manual base across repeat enrich
         return Response.json({ name: 'test', license: 'MIT' })
       if (url.includes('pypistats'))
         return Response.json({ data: { last_month: 20 } })
-      return Response.json({ crate: { recent_downloads: 90 } })
+      throw new Error(`Unexpected registry request: ${url}`)
     }
   }
   const first = await enrichPackages(
@@ -250,38 +220,27 @@ test('source accumulation adds once and retains manual base across repeat enrich
       github_id: 'example/test',
       npm_id: 'test',
       pypi_id: 'test',
-      cargo_id: 'test',
       monthly_downloads: 10
     },
     now,
     deps
   )
-  assert.equal(first.monthly_downloads, 90)
+  assert.equal(first.monthly_downloads, 60)
   assert.equal(first.license, undefined)
-  assert.equal((await enrichPackages(first, now, deps)).monthly_downloads, 90)
+  assert.equal((await enrichPackages(first, now, deps)).monthly_downloads, 60)
 })
 
-test('Conda and Docker age averages, stars, Greasy Fork fan score, canonical Maven/Go links', async () => {
+test('Docker age averages and stars preserve dates', async () => {
   const p = await enrichPackages(
     {
       name: 'test',
       github_id: 'example/test',
-      conda_id: 'test',
-      dockerhub_id: 'test',
-      greasy_fork_id: '123',
-      maven_id: 'a.b:c',
-      go_id: 'example.org/a'
+      dockerhub_id: 'test'
     },
     now,
     {
       fetch: async (input) => {
         const url = String(input)
-        if (url.includes('anaconda'))
-          return Response.json({
-            created_at: '2026-09-03',
-            modified_at: '2026-10-01',
-            files: [{ ndownloads: 90 }]
-          })
         if (url.includes('docker'))
           return Response.json({
             date_registered: '2026-09-03',
@@ -289,39 +248,36 @@ test('Conda and Docker age averages, stars, Greasy Fork fan score, canonical Mav
             star_count: 3,
             pull_count: 60
           })
-        return Response.json({
-          fan_score: -2,
-          total_installs: 0,
-          created_at: '2026-10-01',
-          code_updated_at: '2026-12-01'
-        })
+        throw new Error(`Unexpected registry request: ${url}`)
       }
     }
   )
-  assert.equal(p.monthly_downloads, 50)
+  assert.equal(p.monthly_downloads, 20)
   assert.equal(p.created_at, '2026-09-03')
-  assert.equal(p.updated_at, '2026-12-01')
-  assert.equal(p.conda_latest_release_published_at, '2026-10-01')
+  assert.equal(p.updated_at, '2026-11-01')
   assert.equal(p.dockerhub_latest_release_published_at, '2026-11-01')
   assert.equal(p.star_count, 3)
-  assert.equal(p.greasy_fork_fan_score, -2)
-  assert.equal(p.greasy_fork_total_installs, 0)
-  assert.equal(p.maven_url, undefined)
-  assert.equal(p.go_url, undefined)
 })
 
-test('presentation-only Maven renders canonical encoded links and preserves manual URLs', async () => {
+test('npm renders canonical encoded links and preserves manual URLs', async () => {
   for (const manual of [undefined, 'https://example.org/manual']) {
     const project: Project = {
-      name: 'Maven',
-      github_id: 'example/maven',
-      maven_id: 'a.b:c+d',
-      maven_url: manual
+      name: 'npm',
+      github_id: 'example/npm',
+      npm_id: '@scope/pkg',
+      npm_url: manual
     }
-    const result = await enrichPackages(project, now)
-    const expected = manual ?? 'https://central.sonatype.com/artifact/a.b/c%2Bd'
-    assert.equal(result.maven_url, manual)
-    assert.equal(project.maven_url, manual)
+    const result = await enrichPackages(project, now, {
+      fetch: async (input) =>
+        Response.json(
+          String(input).includes('/downloads/')
+            ? { downloads: 0 }
+            : { name: 'pkg' }
+        )
+    })
+    const expected = manual ?? 'https://www.npmjs.com/package/%40scope%2Fpkg'
+    assert.equal(result.npm_url, expected)
+    assert.equal(project.npm_url, manual)
     const output = renderList(
       {
         projects: [],
@@ -332,33 +288,8 @@ test('presentation-only Maven renders canonical encoded links and preserves manu
       [result],
       { now }
     )
-    assert.ok(output.includes(`[Maven](${expected})`), output)
+    assert.ok(output.includes(`[npm](${expected})`), output)
   }
-  for (const id of ['a', 'a:b:c', ':b', 'a:', 'a:b/c', 'a:b?c']) {
-    assert.throws(
-      () =>
-        parseDocument(
-          `projects: [{github_id: example/invalid, name: Invalid, maven_id: "${id}"}]`
-        ),
-      /Invalid/
-    )
-    assert.equal(mavenDefinition.presentation.href(id), undefined)
-  }
-})
-
-test('Go presentation validates package IDs without generating stored URLs', () => {
-  for (const id of [
-    'https://evil.org/a',
-    'example.org/../a',
-    'example.org/a?b'
-  ])
-    assert.throws(
-      () =>
-        parseDocument(
-          `projects: [{github_id: example/invalid, name: Invalid, go_id: "${id}"}]`
-        ),
-      /Invalid Go ID/
-    )
 })
 
 test('optional 404 warns without erasing measured/manual data', async () => {
@@ -386,7 +317,7 @@ test('429 bounded retries respect Retry-After then fail closed', async () => {
   let calls = 0
   await assert.rejects(
     enrichPackages(
-      { github_id: 'example/test', name: 'test', cargo_id: 'test' },
+      { github_id: 'example/test', name: 'test', npm_id: 'test' },
       now,
       {
         retries: 1,
@@ -404,7 +335,7 @@ test('429 bounded retries respect Retry-After then fail closed', async () => {
   assert.equal(calls, 2)
 })
 
-for (const registry of ['npm', 'pypi', 'cargo']) {
+for (const registry of ['npm', 'pypi']) {
   test(`${registry} 429 recovery uses fresh metrics instead of zero or old values`, async () => {
     const attempts = new Map<string, number>()
     const project: Project = {
@@ -414,7 +345,6 @@ for (const registry of ['npm', 'pypi', 'cargo']) {
     }
     if (registry === 'npm') project.npm_id = 'test'
     if (registry === 'pypi') project.pypi_id = 'test'
-    if (registry === 'cargo') project.cargo_id = 'test'
     const result = await enrichPackages(project, now, {
       fetch: async (input) => {
         const url = String(input)
@@ -428,8 +358,6 @@ for (const registry of ['npm', 'pypi', 'cargo']) {
         if (url.includes('pypistats'))
           return Response.json({ data: { last_month: 20 } })
         if (url.includes('/downloads/')) return Response.json({ downloads: 20 })
-        if (url.includes('crates.io'))
-          return Response.json({ crate: { recent_downloads: 60 } })
         return Response.json({ name: 'test' })
       }
     })
@@ -444,7 +372,7 @@ test('registry timeout propagates and arbitrary URLs are rejected before request
       {
         github_id: 'example/test',
         name: 'test',
-        cargo_id: 'https://evil.org/a'
+        npm_id: 'https://evil.org/a'
       },
       now
     ),
@@ -452,7 +380,7 @@ test('registry timeout propagates and arbitrary URLs are rejected before request
   )
   await assert.rejects(
     enrichPackages(
-      { github_id: 'example/test', name: 'test', cargo_id: 'test' },
+      { github_id: 'example/test', name: 'test', npm_id: 'test' },
       now,
       {
         timeoutMs: 5,
@@ -479,7 +407,7 @@ test('registry timeout propagates and arbitrary URLs are rejected before request
 
 test('HTTP 200 null, array, garbage and invalid download metrics fail closed', async () => {
   for (const body of [null, [], {}, { garbage: true }]) {
-    for (const source of ['cargo', 'npm']) {
+    for (const source of ['dockerhub', 'npm']) {
       await assert.rejects(
         enrichPackages(
           { github_id: 'example/test', name: 'test', [`${source}_id`]: 'test' },
@@ -577,45 +505,6 @@ test('npm validates consumed timestamps and ignores versions and descriptions', 
   )
   assert.equal(ignored.description, 'Short')
   assert.equal(ignored.npm_latest_release_published_at, '2026-01-01')
-})
-
-test('Cargo ignores unused version license metadata', async () => {
-  const p = await enrichPackages(
-    { github_id: 'example/test', name: 'test', cargo_id: 'test' },
-    now,
-    {
-      fetch: async () =>
-        Response.json({
-          crate: {
-            name: 'test',
-            recent_downloads: 0,
-            created_at: '2020-01-01',
-            updated_at: '2026-12-01'
-          },
-          versions: [
-            { license: 'MIT' },
-            { license: ['unused legacy shape'] },
-            null
-          ]
-        })
-    }
-  )
-  assert.equal(p.license, undefined)
-  assert.equal(p.cargo_monthly_downloads, 0)
-  assert.equal(p.created_at, '2020-01-01')
-  assert.equal(p.updated_at, '2026-12-01')
-  const unused = await enrichPackages(
-    { github_id: 'example/test', name: 'test', cargo_id: 'test' },
-    now,
-    {
-      fetch: async () =>
-        Response.json({
-          crate: { name: 'test' },
-          versions: { unused: 'not consumed' }
-        })
-    }
-  )
-  assert.equal(unused.license, undefined)
 })
 
 test('Docker stars and monthly contributions stay sourcewise idempotent', async () => {

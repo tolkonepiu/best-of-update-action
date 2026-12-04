@@ -20,7 +20,7 @@ function downloadSources(
   project: Project
 ): Partial<Record<DownloadSource, number>> {
   const sources = { ...project.metadata?.monthly_download_sources }
-  for (const source of ['npm', 'pypi', 'cargo'] as const) {
+  for (const source of ['npm', 'pypi'] as const) {
     const value = project[`${source}_monthly_downloads`]
     if (value !== undefined) sources[source] ??= value
   }
@@ -91,14 +91,6 @@ export function calculateProjectScore(
       config.projectrank_community_weight * community +
       config.projectrank_quality_weight * bonuses)
   )
-}
-
-export function calculateProjectRank(
-  project: Project,
-  now = new Date(),
-  config: Config = defaultConfig
-): number {
-  return Math.round(calculateProjectScore(project, now, config))
 }
 
 const sums = [

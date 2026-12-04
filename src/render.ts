@@ -16,11 +16,6 @@ function metricText(value: string): string {
   )
 }
 
-function link(label: string, href: unknown): string {
-  const valid = url(href)
-  return valid ? `[${text(label)}](<${valid}>)` : text(label)
-}
-
 function compact(value: number): string {
   const rounded = Number(
     new Intl.NumberFormat('en-US', {
@@ -192,7 +187,7 @@ function row(
   } else {
     let hasDetails = false
     for (const presentation of presentations) {
-      const { id, metrics, installUrl } = presentation.select(project)
+      const { id, metrics } = presentation.select(project)
       const href = presentationUrl(project, presentation)
       if (presentation.showWhen === 'id' ? !id : !href) continue
       hasDetails = true
@@ -218,7 +213,6 @@ function row(
         const command = presentation.install?.(id)
         if (command)
           result += `${presentation.installLeadingNewline ? '\n' : ''}\t\`\`\`\n\t${command}\n\t\`\`\`\n`
-        if (url(installUrl)) result += `\t${link(id, installUrl)}\n`
       }
     }
     if (!hasDetails) result += '- _No project information available._\n'

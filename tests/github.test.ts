@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import { parseDocument } from '../src/config.ts'
+import { defaultConfig, parseDocument } from '../src/config.ts'
 import { GitHubProvider } from '../src/providers/github.ts'
 import { createProviderContext } from '../src/providers/index.ts'
 import { licensePresentation, normalizeLicense } from '../src/licenses.ts'
-import { calculateProjectRank } from '../src/projects.ts'
+import { prepareProjects } from '../src/projects.ts'
 import type { Dependencies } from '../src/http.ts'
 import type { Project } from '../src/model.ts'
 
@@ -174,7 +174,7 @@ test('deterministic core and REST requests preserve maxima, zeros, licenses, ran
     'MIT'
   )
   assert.equal(calls.length, 6)
-  assert.equal(calculateProjectRank(result, now), 14)
+  assert.equal(prepareProjects([result], defaultConfig, now)[0].projectrank, 14)
   assert.deepEqual(input, original)
 })
 

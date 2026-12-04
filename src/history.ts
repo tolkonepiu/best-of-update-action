@@ -78,13 +78,7 @@ export function parseHistory(
   return records.map((record) => {
     const output: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(record)) {
-      if (
-        !key ||
-        /^Unnamed: \d+$/.test(key) ||
-        key === 'projects' ||
-        value === ''
-      )
-        continue
+      if (value === '') continue
       output[key] = value
     }
     const project = historyRecordSchema.parse(output)

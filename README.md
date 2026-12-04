@@ -77,6 +77,8 @@ An entry is new only if its `github_id` matches neither `github_id` nor
 CSV rows without `github_id` are not supported.
 
 CSV snapshots keep all processed entries with their `show` status for auditing.
+Retired fields are not written to new snapshots. If an earlier snapshot has
+retired columns, they are ignored when reading it for comparison.
 Ordinary filtered entries appear in collapsed sections in the main Markdown,
 but not in `latest-changes.md` or dated changes. Missing or GitHub-blocked
 repositories are excluded from all Markdown. CSV files are machine data:
@@ -144,7 +146,6 @@ Unknown configuration keys and invalid values are errors. See
 | `category_heading`, `hide_empty_categories` | `simple` (or `robust`), false |
 | `hide_project_license`, `hide_license_risk` | false |
 | `show_labels_in_legend` | true |
-| `output_generator` | Only `markdown-list` |
 | `markdown_header_file`, `markdown_footer_file` | Not set |
 
 Zero month windows disable their age checks. Calculated ranks never fall below
@@ -172,17 +173,10 @@ that root, and generated files must not overwrite input files or one another.
 ### Metadata and licensing
 
 GitHub is the only supported source-control service. Package integrations cover
-npm, PyPI, Cargo, Conda, Docker Hub, and Greasy Fork. Maven and Go provide links
-and installation hints without remote download statistics.
+npm, PyPI, and Docker Hub.
 
-Provider-specific `*_dependent_project_count` fields and release timestamps for
-PyPI, Cargo, Maven, and Go are manual-only metrics. Maven and Go URLs are optional
-manual overrides; default links are generated when rendering.
-
-Legacy `docs_url`, `license_info`, `helm_*`, `brew_*`, `apt_*`, `yum_*`, `snap_*`,
-`dnf_*`, `yay_*`, `github_latest_release_published_at`, and
-`greasy_fork_latest_release_published_at` fields are accepted for compatibility
-and CSV storage, but are not collected or rendered.
+Provider-specific `*_dependent_project_count` fields and the PyPI release
+timestamp are manual-only metrics.
 
 The `homepage`, `license`, and `license_url` fields come only from GitHub.
 They are stored in CSV history when available, not accepted in project YAML.
@@ -239,13 +233,12 @@ projectrank = round(score)
 | The default branch's `last_commit_pushed_at` is less than 3 months old | +1 |
 | The project was created at least 6 months ago | +1 |
 
-Registry downloads combine known npm, PyPI, Cargo, Conda, and Docker Hub monthly
-sources, without counting a provider twice. An explicit aggregate
+Registry downloads combine known npm, PyPI, and Docker Hub monthly sources,
+without counting a provider twice. An explicit aggregate
 `monthly_downloads` also contributes any amount not already attributed to a
 source. GitHub downloads are excluded from registry adoption. If neither a
 registry source nor a positive dependent count is known, adoption falls back to
 `0.5·L(github_release_monthly)`. A known registry zero does not use this fallback.
-Total commits and Greasy Fork fan scores no longer affect rank.
 
 GitHub monthly downloads sum asset downloads for non-draft releases published
 within the last six calendar months (including prereleases), divided by the
