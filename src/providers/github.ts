@@ -11,7 +11,6 @@ import {
   copyProject,
   date,
   maximum,
-  mergeMetadata,
   monthly,
   monthsForRate
 } from '../metadata.ts'
@@ -29,31 +28,18 @@ import {
 } from './github-schemas.ts'
 import type { ProviderDefinition } from './types.ts'
 import {
+  githubIdSchema,
   nonEmptyStringSchema,
   nonNegativeNumberSchema,
   historyField
 } from '../schemas/scalars.ts'
 
-const githubIdSchema = nonEmptyStringSchema.refine((id) => {
-  const [owner, repo] = id.split('/')
-  return (
-    /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?\/[a-zA-Z0-9_.-]+$/.test(id) &&
-    owner.length <= 39 &&
-    !owner.includes('--') &&
-    repo !== '.' &&
-    repo !== '..'
-  )
-}, 'Must be GitHub owner/repo, not a URL')
-
-function githubFields(date: z.ZodType<string>, mode: 'input' | 'history') {
+function githubFields(_date: z.ZodType<string>, mode: 'input' | 'history') {
   const count = historyField(nonNegativeNumberSchema.optional(), mode, 'number')
   return {
-    github_id: githubIdSchema.optional(),
-    updated_github_id: githubIdSchema.optional(),
     github_url: nonEmptyStringSchema.optional(),
     github_release_downloads: count,
-    github_dependent_project_count: count,
-    github_latest_release_published_at: date.optional()
+    github_dependent_project_count: count
   }
 }
 
@@ -111,7 +97,7 @@ export const githubDefinition: ProviderDefinition<
 const Client = Octokit.plugin(retry, throttling)
 const coreQuery = `query($owner:String!,$repo:String!){
   repository(owner:$owner,name:$repo){
-    name nameWithOwner description homepageUrl createdAt pushedAt isArchived
+    nameWithOwner description homepageUrl createdAt pushedAt isArchived
     packageJson:object(expression:"HEAD:package.json"){__typename}
     pyprojectToml:object(expression:"HEAD:pyproject.toml"){__typename}
     licenseInfo{spdxId}
@@ -251,7 +237,6 @@ export class GitHubProvider {
 
   async enrich(project: Project, now: Date): Promise<Project> {
     const id = project.github_id
-    if (!id) return project
     if (!this.token) throw new Error('GitHub metadata requires a token')
     const key = id.toLowerCase()
     let pending = this.cache.get(key)
@@ -479,15 +464,14 @@ export class GitHubProvider {
           `GitHub repository ${p.github_id} has root ${file} but no ${field}; registry downloads are not collected`
         )
     p.github_url = `https://github.com/${project.github_id}`
-    if (!validUrl(p.homepage)) p.homepage = undefined
-    p.name ||= r.name ?? ''
-    mergeMetadata(p, { description: r.description, homepage: r.homepage })
-    p.homepage ||= p.github_url
-    if (!p.license && r.license) p.license = r.license
-    if (!p.license_url && r.licenseUrl) p.license_url = r.licenseUrl
+    if (!p.description?.trim() && r.description?.trim())
+      p.description = r.description
+    p.homepage = validUrl(r.homepage) ? r.homepage : undefined
+    p.license = r.license?.trim() || undefined
+    p.license_url = r.licenseUrl
     if (
       r.nameWithOwner &&
-      r.nameWithOwner.toLowerCase() !== project.github_id?.toLowerCase()
+      r.nameWithOwner.toLowerCase() !== project.github_id.toLowerCase()
     )
       p.updated_github_id = r.nameWithOwner
     if (r.archived !== undefined) p.archived = r.archived

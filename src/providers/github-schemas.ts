@@ -20,7 +20,6 @@ const repositoryObject = z
   .object({ __typename: z.enum(['Blob', 'Tree', 'Commit', 'Tag']) })
   .nullish()
 const repositorySchema = z.object({
-  name: z.string().nullish(),
   nameWithOwner: z.string().nullish(),
   description: z.string().nullable(),
   homepageUrl: z.string().nullable(),
@@ -114,7 +113,6 @@ export const repositoryBlockedSchema = z.object({
 
 export type ReleaseDto = z.infer<typeof releaseSchema>
 export interface RepositoryDto {
-  name?: string | null
   nameWithOwner?: string | null
   description?: string | null
   homepage?: string | null
@@ -145,7 +143,6 @@ export function normalizeGraphql(
 ): RepositoryDto {
   const r = dto.data.repository
   return {
-    name: r.name,
     nameWithOwner: r.nameWithOwner,
     description: r.description,
     homepage: r.homepageUrl,

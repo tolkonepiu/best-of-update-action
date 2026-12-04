@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { defaultConfig, parseDocument } from '../src/config.ts'
-import { z } from 'zod'
-import {
-  projectFields,
-  projectSchema,
-  yamlDateSchema
-} from '../src/schemas/project.ts'
+import { projectSchema, yamlDateSchema } from '../src/schemas/project.ts'
+import { createHistoryRecordSchema } from '../src/schemas/history.ts'
+import { providerDefinitions } from '../src/providers/index.ts'
 
 test('legacy defaults, render options and explicit zero/null are preserved', () => {
   assert.equal(defaultConfig.min_projectrank, 12)
@@ -22,7 +19,6 @@ configuration:
   projects_history_folder: null
   markdown_header_file: header.md
   markdown_footer_file: footer.md
-  require_homepage: false
 projects: []
 `)
   assert.equal(parsed.configuration.project_dead_months, 0)
@@ -56,12 +52,15 @@ test('ranking weights and caps accept finite nonnegative numbers and default ind
       )
   }
   assert.equal(
-    parseDocument('projects: [{name: mono, monorepo: true, score: 1.25}]')
-      .projects[0].monorepo,
+    parseDocument(
+      'projects: [{github_id: owner/mono, monorepo: true, score: 1.25}]'
+    ).projects[0].monorepo,
     true
   )
   for (const field of ['monorepo: "true"', 'score: -1', 'score: "1"'])
-    assert.throws(() => parseDocument(`projects: [{name: invalid, ${field}}]`))
+    assert.throws(() =>
+      parseDocument(`projects: [{github_id: owner/repo, ${field}}]`)
+    )
 })
 
 test('homepage links and archived filtering are opt-in boolean options', () => {
@@ -85,9 +84,11 @@ test('group IDs normalize once without rewriting package IDs or project names', 
   const parsed = parseDocument(`
 projects:
   - name: Demo
+    github_id: owner/group
     group: true
     group_id: MyGroup
   - name: demo
+    github_id: owner/demo
     group_id: MYGROUP
     npm_id: "@scope/package"
 `)
@@ -99,7 +100,7 @@ projects:
   assert.throws(
     () =>
       parseDocument(
-        'projects: [{name: a, group: true, group_id: Group}, {name: b, group: true, group_id: GROUP}]'
+        'projects: [{github_id: owner/a, group: true, group_id: Group}, {github_id: owner/b, group: true, group_id: GROUP}]'
       ),
     /Duplicate group ID/
   )
@@ -109,6 +110,7 @@ test('parse boundary flattens nested groups, inherits IDs and defaults categorie
   const text = `
 projects:
   - name: Group
+    github_id: owner/group
     group: true
     group_id: MyGroup
     projects:
@@ -117,11 +119,14 @@ projects:
         pypi_id: Foo__BAR
         projects:
           - name: Grandchild
+            github_id: owner/grandchild
       - name: Other group
+        github_id: owner/other-group
         group: true
         group_id: OtherGroup
         projects:
           - name: Other child
+            github_id: owner/other-child
 `
   const parsed = parseDocument(text)
   assert.deepEqual(
@@ -140,33 +145,40 @@ projects:
   assert.ok(text.includes('group_id: MyGroup'))
 })
 
-test('ignored groups and categories propagate once while unavailable groups do not ignore healthy children', () => {
+test('reject unknown fields on groups, categories and labels', () => {
+  for (const text of [
+    'projects: [{github_id: owner/group, group: true, group_id: g, unknown_key: true}]',
+    'categories: [{category: demo, title: Demo, unknown_key: true}]\nprojects: []',
+    'labels: [{label: demo, unknown_key: true}]\nprojects: []'
+  ])
+    assert.throws(() => parseDocument(text), /Unrecognized key.*unknown_key/)
+})
+
+test('hidden and unavailable groups retain healthy children and references during flattening', () => {
   const parsed = parseDocument(`
-categories: [{category: omitted, title: Omitted, ignore: true}]
+categories: [{category: demo, title: Demo}]
+labels: [{label: demo}]
 projects:
-  - group: true
-    group_id: Ignored
-    ignore: true
-    star_count: invalid
-  - name: Ignored child
-    group_id: IGNORED
-  - name: Category group
+  - github_id: owner/hidden
     group: true
-    group_id: Category
-    category: omitted
-    projects: [{name: Category child}]
+    group_id: Hidden
+    category: demo
+    show: false
+    projects: [{github_id: owner/hidden-child, labels: [demo]}]
   - name: Unavailable group
+    github_id: owner/unavailable
     group: true
     group_id: Unavailable
     metadata: {github_unavailable: not_found}
-    projects: [{name: Healthy child}]
+    projects: [{name: Healthy child, github_id: owner/healthy-child}]
 `)
-  for (const name of ['Ignored child', 'Category group', 'Category child'])
-    assert.equal(parsed.projects.find((p) => p.name === name)?.ignore, true)
-  assert.equal(
-    parsed.projects.find((p) => p.name === 'Healthy child')?.ignore,
-    undefined
-  )
+  assert.equal(parsed.projects.length, 4)
+  assert.equal(parsed.projects[0].show, false)
+  assert.equal(parsed.projects[1].show, undefined)
+  assert.equal(parsed.projects[1].group_id, 'hidden')
+  assert.deepEqual(parsed.projects[1].labels, ['demo'])
+  assert.equal(parsed.projects[3].group_id, 'unavailable')
+  assert.equal(parsed.projects[3].show, undefined)
 })
 
 test('reject invalid YAML, roots, config and scalar types', () => {
@@ -185,16 +197,16 @@ test('reject invalid YAML, roots, config and scalar types', () => {
     'configuration: {min_stars: .inf}\nprojects: []',
     'configuration: {allowed_licenses: MIT}\nprojects: []',
     'configuration: {sort_by: random}\nprojects: []',
-    'projects: [{name: demo, star_count: -1}]',
-    'projects: [{name: demo, star_count: "10"}]',
-    'projects: [{name: demo, show: 1}]',
-    'projects: [{name: demo, labels: python}]',
-    'projects: [{name: demo, created_at: 2026-02-30}]',
-    'projects: [{name: demo, updated_at: yesterday}]',
+    'projects: [{github_id: owner/repo, star_count: -1}]',
+    'projects: [{github_id: owner/repo, star_count: "10"}]',
+    'projects: [{github_id: owner/repo, show: 1}]',
+    'projects: [{github_id: owner/repo, labels: python}]',
+    'projects: [{github_id: owner/repo, created_at: 2026-02-30}]',
+    'projects: [{github_id: owner/repo, updated_at: yesterday}]',
     'projects: [{name: demo, github_id: https://github.com/a/b}]',
     'projects: [{name: demo, github_id: a/b/c}]',
     'projects: [{name: demo, github_id: a/..}]',
-    'projects: [{name: demo, updated_github_id: a/b/c}]'
+    'projects: [{github_id: owner/repo, updated_github_id: a/b/c}]'
   ])
     assert.throws(() => parseDocument(text), text)
 })
@@ -202,12 +214,13 @@ test('reject invalid YAML, roots, config and scalar types', () => {
 test('schemas validate recursive records and typed metadata while preserving custom fields', () => {
   const project = projectSchema.parse({
     name: 'Group',
+    github_id: 'owner/group',
     group: true,
     group_id: 'MyGroup',
     projects: [
-      { ignore: true, star_count: -1 },
       {
         name: 'Child',
+        github_id: 'owner/child',
         npm_id: '@scope/pkg',
         updated_at: '2026-12-03',
         metadata: { extra: { value: 1 } }
@@ -232,22 +245,24 @@ test('schemas validate recursive records and typed metadata while preserving cus
     { commercial: 1 }
   ])
     assert.equal(
-      projectSchema.safeParse({ name: 'demo', metadata }).success,
+      projectSchema.safeParse({ github_id: 'owner/demo', metadata }).success,
       false
     )
   assert.equal(
     projectSchema.safeParse({
-      name: 'demo',
-      projects: [{ name: 'child', star_count: -1 }]
+      github_id: 'owner/demo',
+      projects: [{ github_id: 'owner/child', star_count: -1 }]
     }).success,
     false
   )
   assert.equal(
-    projectSchema.safeParse({ name: 'demo', custom_count: -1 }).success,
+    projectSchema.safeParse({ github_id: 'owner/demo', custom_count: -1 })
+      .success,
     false
   )
   assert.equal(
-    projectSchema.safeParse({ name: 'demo', custom_at: 'yesterday' }).success,
+    projectSchema.safeParse({ github_id: 'owner/demo', custom_at: 'yesterday' })
+      .success,
     false
   )
 })
@@ -255,77 +270,122 @@ test('schemas validate recursive records and typed metadata while preserving cus
 test('history can reuse project fields without imposing YAML timestamp syntax', () => {
   const pandasDate = '2026-12-03 12:34:56+00:00'
   assert.equal(yamlDateSchema.safeParse(pandasDate).success, false)
-  const historyFields = z.looseObject(
-    projectFields(
-      z.string().refine((value) => Number.isFinite(Date.parse(value)))
-    )
-  )
+  const historyFields = createHistoryRecordSchema(providerDefinitions)
   const parsed = historyFields.parse({
     name: 'demo',
+    github_id: 'owner/demo',
     created_at: pandasDate,
     custom_csv_column: 'preserved'
   })
   assert.equal(parsed.created_at, pandasDate)
-  assert.equal(parsed.custom_csv_column, 'preserved')
+  assert.ok(!Object.hasOwn(parsed, 'custom_csv_column'))
   assert.equal(
-    historyFields.safeParse({ name: 'demo', star_count: -1 }).success,
+    historyFields.safeParse({ github_id: 'owner/demo', star_count: -1 })
+      .success,
     false
   )
 })
 
-test('reject removed extensions with migration guidance', () => {
-  assert.throws(
-    () =>
+test('reject removed configuration options even with their former defaults', () => {
+  for (const option of [
+    'extension_script: custom.py',
+    'extension_script: null',
+    'output_generator: markdown-list'
+  ])
+    assert.throws(
+      () => parseDocument(`configuration: {${option}}\nprojects: []`),
+      /Unrecognized key/
+    )
+  assert.ok(!Object.hasOwn(defaultConfig, 'extension_script'))
+  assert.ok(!Object.hasOwn(defaultConfig, 'output_generator'))
+})
+
+test('reject removed provider and legacy project fields at every nesting level', () => {
+  const fields = [
+    'docs_url',
+    'license_info',
+    'disabled',
+    'cargo_id',
+    'conda_id',
+    'greasy_fork_id',
+    'maven_id',
+    'go_id',
+    ...['helm', 'brew', 'apt', 'yum', 'snap', 'dnf', 'yay'].flatMap(
+      (prefix) => [`${prefix}_id`, `${prefix}_url`]
+    )
+  ]
+  for (const field of fields) {
+    for (const project of [
+      `{github_id: owner/demo, ${field}: old}`,
+      `{github_id: owner/group, projects: [{github_id: owner/demo, ${field}: old}]}`
+    ])
+      assert.throws(
+        () => parseDocument(`projects: [${project}]`),
+        new RegExp(`Unrecognized key.*${field}`)
+      )
+  }
+  for (const source of [
+    'cargo',
+    'conda',
+    'greasy_fork',
+    'maven',
+    'go',
+    'unknown'
+  ])
+    assert.throws(() =>
       parseDocument(
-        'configuration: {extension_script: custom.py}\nprojects: []'
-      ),
-    /removed.*TypeScript/
-  )
+        `projects: [{github_id: owner/demo, metadata: {monthly_download_sources: {${source}: 1}}}]`
+      )
+    )
 })
 
 test('reject unknown project fields at every nesting level', () => {
   for (const key of ['star_cout', 'extra', 'update_at']) {
     assert.throws(
-      () => parseDocument(`projects: [{name: demo, ${key}: old}]`),
+      () => parseDocument(`projects: [{github_id: owner/demo, ${key}: old}]`),
       /Unrecognized key/
     )
     assert.throws(
       () =>
         parseDocument(
-          `projects: [{name: group, projects: [{name: child, ${key}: old}]}]`
+          `projects: [{github_id: owner/group, projects: [{github_id: owner/child, ${key}: old}]}]`
         ),
       /Unrecognized key/
     )
   }
 })
 
-test('accept nonempty license identifiers and URLs without host restrictions', () => {
-  for (const field of ['license', 'license_url'] as const) {
-    for (const url of [
-      'MIT',
-      'https://example.com/LICENSE',
-      'https://bit.ly/terms',
-      'http://git.io/license',
-      'https://BIT.LY./MIT'
-    ]) {
-      assert.equal(
-        parseDocument(`projects: [{name: demo, ${field}: "${url}"}]`)
-          .projects[0][field],
-        url
-      )
-    }
-    assert.throws(() =>
-      parseDocument(`projects: [{name: demo, ${field}: " "}]`)
+test('reject GitHub-owned project fields and the removed homepage filter in YAML', () => {
+  for (const [field, value] of [
+    ['homepage', 'https://example.com'],
+    ['license', 'MIT'],
+    ['license_url', 'https://example.com/LICENSE']
+  ]) {
+    assert.throws(
+      () =>
+        parseDocument(
+          `projects: [{github_id: owner/demo, ${field}: ${value}}]`
+        ),
+      new RegExp(`Unrecognized key.*${field}`)
+    )
+    assert.throws(
+      () =>
+        parseDocument(
+          `projects: [{github_id: owner/group, projects: [{github_id: owner/demo, ${field}: ${value}}]}]`
+        ),
+      new RegExp(`Unrecognized key.*${field}`)
     )
   }
+  assert.throws(
+    () =>
+      parseDocument('configuration: {require_homepage: false}\nprojects: []'),
+    /Unrecognized key.*require_homepage/
+  )
 })
 
-test('ignore projects before metadata validation; preserve extras without changing show/resource', () => {
+test('preserve custom metadata without changing show/resource', () => {
   const parsed = parseDocument(`
 projects:
-  - ignore: true
-    unknown_field: ignored
-    star_count: -9
   - name: demo
     github_id: owner/repo
     show: true
@@ -347,20 +407,88 @@ projects:
 
 test('reject duplicate identifiers and missing group/category/label references', () => {
   for (const text of [
-    'projects: [{name: a}, {name: a}]',
-    'projects: [{name: a, group: true}]',
-    'projects: [{name: a, group_id: missing}]',
-    'projects: [{name: a, group: true, group_id: g}, {name: b, group: true, group_id: g}]',
+    'projects: [{github_id: owner/a, group: true}]',
+    'projects: [{github_id: owner/a, group_id: missing}]',
+    'projects: [{github_id: owner/a, group: true, group_id: g}, {github_id: owner/b, group: true, group_id: g}]',
     'categories: [{category: a, title: A}, {category: a, title: B}]\nprojects: []',
     'labels: [{label: a}, {label: a}]\nprojects: []',
-    'projects: [{name: a, category: missing}]',
-    'projects: [{name: a, labels: [missing]}]'
+    'projects: [{github_id: owner/a, category: missing}]',
+    'projects: [{github_id: owner/a, labels: [missing]}]'
   ])
     assert.throws(() => parseDocument(text), text)
   assert.equal(
     parseDocument(
-      'projects: [{name: group, group: true, group_id: g}, {name: child, group_id: g}]'
+      'projects: [{github_id: owner/group, group: true, group_id: g}, {github_id: owner/child, group_id: g}]'
     ).projects.length,
     2
   )
+})
+
+test('GitHub IDs are required and unique; names are only display labels', () => {
+  const { projects } = parseDocument(`
+projects:
+  - github_id: Owner/Repo
+  - github_id: owner/another
+    name: Owner/Repo
+`)
+  assert.deepEqual(
+    projects.map(({ github_id, name }) => [github_id, name]),
+    [
+      ['Owner/Repo', 'Owner/Repo'],
+      ['owner/another', 'Owner/Repo']
+    ]
+  )
+  for (const entry of ['{name: Only a name}', '{npm_id: only-a-package}'])
+    assert.throws(() => parseDocument(`projects: [${entry}]`), /github_id/)
+  assert.throws(
+    () =>
+      parseDocument(`
+projects:
+  - github_id: Owner/Repo
+    name: Parent
+    group: true
+    group_id: parent
+    projects: [{github_id: owner/repo, name: Different}]
+`),
+    /Duplicate GitHub ID: owner\/repo/
+  )
+})
+
+test('YAML normalizes absent, null and blank names/descriptions without trimming nonblank text', () => {
+  for (const value of [undefined, null, '', ' \t\n ', '  Keep this text  ']) {
+    const text = JSON.stringify({
+      projects: [
+        {
+          github_id: 'Owner/Group',
+          group: true,
+          group_id: 'group',
+          name: value,
+          description: value,
+          projects: [
+            { github_id: 'Owner/Child', name: value, description: value }
+          ]
+        }
+      ]
+    })
+    const { projects } = parseDocument(text)
+    for (const project of projects) {
+      const expected =
+        typeof value === 'string' && value.trim() ? value : undefined
+      assert.equal(project.name, expected ?? project.github_id)
+      assert.equal(project.description, expected)
+    }
+  }
+  for (const field of ['name', 'description'])
+    for (const value of [1, false, [], {}])
+      assert.throws(() =>
+        parseDocument(
+          JSON.stringify({
+            projects: [{ github_id: 'owner/demo', [field]: value }]
+          })
+        )
+      )
+  for (const field of ['category', 'group_id', 'license_note'])
+    assert.throws(() =>
+      parseDocument(`projects: [{github_id: owner/demo, ${field}: null}]`)
+    )
 })

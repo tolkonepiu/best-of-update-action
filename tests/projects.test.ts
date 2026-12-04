@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { defaultConfig, parseDocument } from '../src/config.ts'
 import {
-  calculateProjectRank,
   calculateProjectScore,
   groupProjects,
   prepareProjects as prepareFlatProjects,
@@ -16,7 +15,6 @@ const config: Config = {
   min_projectrank: 0,
   min_stars: 0,
   min_description_length: 0,
-  require_homepage: false,
   require_license: false,
   allowed_licenses: [],
   project_dead_months: 0
@@ -24,6 +22,10 @@ const config: Config = {
 
 function approximately(actual: number, expected: number): void {
   assert.ok(Math.abs(actual - expected) < 1e-12, `${actual} ≈ ${expected}`)
+}
+
+function preparedRank(project: Project): number | undefined {
+  return prepareFlatProjects([project], defaultConfig, now)[0]!.projectrank
 }
 
 function prepareProjects(
@@ -35,7 +37,7 @@ function prepareProjects(
     JSON.stringify({
       projects,
       categories: [
-        { category: 'skip', title: 'Skip', ignore: true },
+        { category: 'skip', title: 'Skip' },
         { category: 'one', title: 'One' }
       ]
     })
@@ -46,6 +48,7 @@ function prepareProjects(
 test('grouped fractional score matches the formula and rounds only the final rank', () => {
   const project: Project = {
     name: 'sample',
+    github_id: 'example/sample',
     homepage: 'https://example.org',
     description: 'Useful project',
     github_url: 'https://github.com/a/b',
@@ -61,7 +64,6 @@ test('grouped fractional score matches the formula and rounds only the final ran
     contributor_count: 1000,
     commit_count: 1000,
     watchers_count: 1000,
-    greasy_fork_fan_score: 1000,
     closed_issue_count: 1000,
     monthly_downloads: 1000,
     recent_commit_count: 1000
@@ -69,28 +71,31 @@ test('grouped fractional score matches the formula and rounds only the final ran
   const expected =
     0.645 * (3 * Math.log1p(1000) + Math.log1p(2000) + 3 + 2 + 0.75 * 8)
   approximately(calculateProjectScore(project, now), expected)
-  assert.equal(calculateProjectRank(project, now), Math.round(expected))
+  assert.equal(preparedRank(project), Math.round(expected))
   approximately(
-    calculateProjectScore(
-      { ...project, commit_count: 0, greasy_fork_fan_score: 0 },
-      now
-    ),
+    calculateProjectScore({ ...project, commit_count: 0 }, now),
     expected
   )
-  assert.equal(calculateProjectRank({ name: 'missing' }, now), 0)
   assert.equal(
-    calculateProjectRank(
-      { name: 'zero', star_count: 0, watchers_count: 0 },
-      now
-    ),
+    preparedRank({ github_id: 'example/missing', name: 'missing' }),
     0
   )
-  assert.equal(calculateProjectRank({ ...project, resource: true }, now), 0)
+  assert.equal(
+    preparedRank({
+      github_id: 'example/zero',
+      name: 'zero',
+      star_count: 0,
+      watchers_count: 0
+    }),
+    0
+  )
+  assert.equal(preparedRank({ ...project, resource: true }), 0)
 })
 
 test('unknown and measured zero metrics have no penalties; activity and monorepos are capped', () => {
   const zero: Project = {
     name: 'zero',
+    github_id: 'example/zero',
     star_count: 0,
     fork_count: 0,
     watchers_count: 0,
@@ -101,9 +106,16 @@ test('unknown and measured zero metrics have no penalties; activity and monorepo
     monthly_downloads: 0
   }
   assert.equal(calculateProjectScore(zero, now), 0)
-  assert.equal(calculateProjectScore({ name: 'unknown' }, now), 0)
+  assert.equal(
+    calculateProjectScore(
+      { github_id: 'example/unknown', name: 'unknown' },
+      now
+    ),
+    0
+  )
   const active = {
     name: 'active',
+    github_id: 'example/active',
     recent_commit_count: 1e9,
     closed_issue_count: 1e9,
     contributor_count: 1e9
@@ -124,8 +136,11 @@ test('unknown and measured zero metrics have no penalties; activity and monorepo
 })
 
 test('adoption counts registry sources once, excludes GitHub when a registry is known, and retains dependents', () => {
-  const score = (project: Omit<Project, 'name'>) =>
-    calculateProjectScore({ name: 'downloads', ...project }, now) / 0.645
+  const score = (project: Partial<Project>) =>
+    calculateProjectScore(
+      { github_id: 'example/downloads', name: 'downloads', ...project },
+      now
+    ) / 0.645
   const github = { monthly_download_sources: { github: 1000 } }
   approximately(
     score({ metadata: github, monthly_downloads: 1000 }),
@@ -156,10 +171,9 @@ test('adoption counts registry sources once, excludes GitHub when a registry is 
   approximately(
     score({
       npm_monthly_downloads: 10,
-      pypi_monthly_downloads: 20,
-      cargo_monthly_downloads: 30
+      pypi_monthly_downloads: 20
     }),
-    Math.log1p(60)
+    Math.log1p(30)
   )
   approximately(score({ monthly_downloads: 25 }), Math.log1p(25))
   approximately(
@@ -172,17 +186,20 @@ test('adoption counts registry sources once, excludes GitHub when a registry is 
   approximately(
     score({
       metadata: {
-        monthly_download_sources: { conda: 20, dockerhub: 30, github: 1000 }
+        monthly_download_sources: { dockerhub: 30, github: 1000 }
       }
     }),
-    Math.log1p(50)
+    Math.log1p(30)
   )
 })
 
 test('quality bonuses reject fallback homepages and unknown licenses, and use default-branch maintenance', () => {
   const bonus = 0.645 * 0.75
-  const score = (project: Omit<Project, 'name'>) =>
-    calculateProjectScore({ name: 'quality', ...project }, now)
+  const score = (project: Partial<Project>) =>
+    calculateProjectScore(
+      { github_id: 'example/quality', name: 'quality', ...project },
+      now
+    )
   assert.equal(
     score({
       homepage: 'https://github.com/a/b',
@@ -230,6 +247,7 @@ test('quality bonuses reject fallback homepages and unknown licenses, and use de
 test('all group weights affect the score and can independently disable a signal', () => {
   const project: Project = {
     name: 'weighted',
+    github_id: 'example/weighted',
     star_count: 100,
     npm_monthly_downloads: 100,
     recent_commit_count: 100,
@@ -263,10 +281,16 @@ test('all group weights affect the score and can independently disable a signal'
 
 test('rank sorting uses full precision, manual floors, and integer filtering rather than stored CSV score', () => {
   const projects: Project[] = [
-    { name: 'stars', star_count: 10, score: 1000 },
-    { name: 'forks', star_count: 9, fork_count: 1 },
-    { name: 'manual', projectrank: 20 },
-    { name: 'resource', resource: true, projectrank: 99, score: 99 }
+    { github_id: 'example/stars', name: 'stars', star_count: 10, score: 1000 },
+    { github_id: 'example/forks', name: 'forks', star_count: 9, fork_count: 1 },
+    { github_id: 'example/manual', name: 'manual', projectrank: 20 },
+    {
+      github_id: 'example/resource',
+      name: 'resource',
+      resource: true,
+      projectrank: 99,
+      score: 99
+    }
   ]
   const original = structuredClone(projects)
   const result = prepareFlatProjects(projects, config, now)
@@ -283,7 +307,7 @@ test('rank sorting uses full precision, manual floors, and integer filtering rat
   assert.equal(result[0]!.projectrank, 0)
   assert.deepEqual(projects, original)
   const threshold = prepareFlatProjects(
-    [{ name: 'round', star_count: 8 }],
+    [{ github_id: 'example/round', name: 'round', star_count: 8 }],
     {
       ...config,
       min_projectrank: 3
@@ -306,10 +330,18 @@ test('rank sorting uses full precision, manual floors, and integer filtering rat
 test('small categories use global score percentiles, categories of ten use local percentiles', () => {
   const large = Array.from({ length: 10 }, (_, index) => ({
     name: `large-${index}`,
+    github_id: `example/large-${index}`,
     category: 'large',
     projectrank: 20 + index
   }))
-  const small = [{ name: 'singleton', category: 'small', projectrank: 10 }]
+  const small = [
+    {
+      github_id: 'example/singleton',
+      name: 'singleton',
+      category: 'small',
+      projectrank: 10
+    }
+  ]
   const result = prepareFlatProjects([...large, ...small], config, now)
   assert.equal(
     result.find((p) => p.name === 'singleton')!.projectrank_placing,
@@ -324,8 +356,18 @@ test('small categories use global score percentiles, categories of ten use local
 test('sorting and placing retain differences hidden by both integer rank and one-decimal CSV precision', () => {
   const result = prepareFlatProjects(
     [
-      { name: 'more-stars', star_count: 1001, fork_count: 1000 },
-      { name: 'more-forks', star_count: 1000, fork_count: 1005 }
+      {
+        github_id: 'example/more-stars',
+        name: 'more-stars',
+        star_count: 1001,
+        fork_count: 1000
+      },
+      {
+        github_id: 'example/more-forks',
+        name: 'more-forks',
+        star_count: 1000,
+        fork_count: 1005
+      }
     ],
     config,
     now
@@ -342,15 +384,17 @@ test('sorting and placing retain differences hidden by both integer rank and one
 
 test('group adoption retains registry and GitHub source identities without mutating input', () => {
   const input: Project[] = [
-    { name: 'Group', group: true, group_id: 'g' },
+    { github_id: 'example/group', name: 'Group', group: true, group_id: 'g' },
     {
       name: 'registry',
+      github_id: 'example/registry',
       group_id: 'g',
       monthly_downloads: 10,
       metadata: { monthly_download_sources: { npm: 10 } }
     },
     {
       name: 'github',
+      github_id: 'example/github',
       group_id: 'g',
       monthly_downloads: 1000,
       metadata: { monthly_download_sources: { github: 1000 } }
@@ -370,38 +414,62 @@ test('group adoption retains registry and GitHub source identities without mutat
 
 test('filters apply to zero values, resources, explicit show, and required fields', () => {
   const cases: [Project, Partial<Config>][] = [
-    [{ name: 'zero', star_count: 0, show: true }, { min_stars: 1 }],
-    [{ name: 'zero rank', projectrank: 0, show: true }, { min_projectrank: 1 }],
-    [{ name: 'resource', resource: true }, { min_projectrank: 1 }],
-    [{ name: 'homepage' }, { require_homepage: true }],
-    [{ name: 'repo', homepage: 'https://example.org' }, { require_repo: true }],
-    [{ name: 'license' }, { require_license: true }],
-    [{ name: 'unknown', license: 'NOASSERTION' }, { require_license: true }],
     [
-      { name: 'license filter', license: 'GPL-3.0' },
+      { github_id: 'example/zero', name: 'zero', star_count: 0, show: true },
+      { min_stars: 1 }
+    ],
+    [
+      {
+        github_id: 'example/zero-rank',
+        name: 'zero rank',
+        projectrank: 0,
+        show: true
+      },
+      { min_projectrank: 1 }
+    ],
+    [
+      { github_id: 'example/resource', name: 'resource', resource: true },
+      { min_projectrank: 1 }
+    ],
+    [
+      { github_id: 'example/license', name: 'license' },
+      { require_license: true }
+    ],
+    [
+      { github_id: 'example/unknown', name: 'unknown', license: 'NOASSERTION' },
+      { require_license: true }
+    ],
+    [
+      {
+        github_id: 'example/license-filter',
+        name: 'license filter',
+        license: 'GPL-3.0'
+      },
       { allowed_licenses: ['MIT'] }
     ],
     [
-      { name: 'description', description: 'tiny' },
+      {
+        github_id: 'example/description',
+        name: 'description',
+        description: 'tiny'
+      },
       { min_description_length: 10 }
     ],
-    [{ name: 'dead', updated_at: '2025-01-01' }, { project_dead_months: 12 }],
-    [{ name: 'hidden', show: false }, {}]
+    [
+      { github_id: 'example/dead', name: 'dead', updated_at: '2025-01-01' },
+      { project_dead_months: 12 }
+    ],
+    [{ github_id: 'example/hidden', name: 'hidden', show: false }, {}]
   ]
   for (const [project, overrides] of cases)
     assert.equal(
-      prepareProjects([project], { ...config, ...overrides }, now)[0]!.show,
+      prepareFlatProjects([project], { ...config, ...overrides }, now)[0]!.show,
       false,
       project.name
     )
   assert.equal(
-    prepareFlatProjects([{ name: 'ignored', ignore: true }], config, now)[0]!
-      .show,
-    false
-  )
-  assert.equal(
     prepareProjects(
-      [{ name: 'unknown stars' }],
+      [{ github_id: 'example/unknown-stars', name: 'unknown stars' }],
       { ...config, min_stars: 1 },
       now
     )[0]!.show,
@@ -412,6 +480,7 @@ test('filters apply to zero values, resources, explicit show, and required field
       [
         {
           name: 'disabled dead threshold',
+          github_id: 'example/disabled-dead-threshold',
           updated_at: '2000-01-01',
           star_count: 0,
           projectrank: 0
@@ -422,22 +491,24 @@ test('filters apply to zero values, resources, explicit show, and required field
     )[0]!.show,
     true
   )
-  assert.equal(
-    prepareProjects(
-      [{ name: 'GitHub', github_id: 'owner/repo' }],
-      { ...config, require_repo: true },
-      now
-    )[0]!.show,
-    true
-  )
 })
 
 test('rank has a zero floor; unknown stars only satisfy a zero star threshold', () => {
   const result = prepareProjects(
     [
-      { name: 'Unknown' },
-      { name: 'Zero', projectrank: 0, star_count: 0 },
-      { name: 'Negative', projectrank: -5, star_count: 0 }
+      { github_id: 'example/unknown', name: 'Unknown' },
+      {
+        github_id: 'example/zero',
+        name: 'Zero',
+        projectrank: 0,
+        star_count: 0
+      },
+      {
+        github_id: 'example/negative',
+        name: 'Negative',
+        projectrank: -5,
+        star_count: 0
+      }
     ],
     config,
     now
@@ -453,7 +524,14 @@ test('rank has a zero floor; unknown stars only satisfy a zero star threshold', 
   assert.equal(result[0]!.star_count, undefined)
   assert.equal(
     prepareProjects(
-      [{ name: 'Known zero', projectrank: 0, star_count: 0 }],
+      [
+        {
+          github_id: 'example/known-zero',
+          name: 'Known zero',
+          projectrank: 0,
+          star_count: 0
+        }
+      ],
       { ...config, min_stars: 1 },
       now
     )[0]!.show,
@@ -462,12 +540,16 @@ test('rank has a zero floor; unknown stars only satisfy a zero star threshold', 
 })
 
 test('optional absent license bypasses allowlist, but present unknown/custom licenses do not', () => {
-  const result = prepareProjects(
+  const result = prepareFlatProjects(
     [
-      { name: 'Absent' },
-      { name: 'Unknown', license: 'NOASSERTION' },
-      { name: 'Custom', license: 'https://example.org/license' },
-      { name: 'Allowed', license: 'MIT' }
+      { github_id: 'example/absent', name: 'Absent' },
+      { github_id: 'example/unknown', name: 'Unknown', license: 'NOASSERTION' },
+      {
+        github_id: 'example/custom',
+        name: 'Custom',
+        license: 'https://example.org/license'
+      },
+      { github_id: 'example/allowed', name: 'Allowed', license: 'MIT' }
     ],
     { ...config, require_license: false, allowed_licenses: ['MIT'] },
     now
@@ -482,10 +564,10 @@ test('optional absent license bypasses allowlist, but present unknown/custom lic
 })
 
 test('SPDX AND requires all terms, OR accepts an allowed alternative', () => {
-  const result = prepareProjects(
+  const result = prepareFlatProjects(
     [
-      { name: 'and', license: 'MIT AND Apache-2.0' },
-      { name: 'or', license: 'MIT OR Apache-2.0' }
+      { github_id: 'example/and', name: 'and', license: 'MIT AND Apache-2.0' },
+      { github_id: 'example/or', name: 'or', license: 'MIT OR Apache-2.0' }
     ],
     { ...config, allowed_licenses: ['MIT'] },
     now
@@ -498,12 +580,14 @@ test('group sums once, oldest/newest dates, case-insensitive refs and eligible c
   const input: Project[] = [
     {
       name: 'Group',
+      github_id: 'example/group',
       group: true,
       group_id: 'ABC',
       projectrank: 100,
       projects: [
         {
           name: 'Nested',
+          github_id: 'example/nested',
           monthly_downloads: 7,
           created_at: '2020-01-01',
           updated_at: '2026-11-01'
@@ -512,13 +596,24 @@ test('group sums once, oldest/newest dates, case-insensitive refs and eligible c
     },
     {
       name: 'Child',
+      github_id: 'example/child',
       group_id: 'aBc',
       monthly_downloads: 11,
       created_at: '2021-01-01',
       updated_at: '2026-12-01'
     },
-    { name: 'Excluded', group_id: 'abc', monthly_downloads: 3, show: false },
-    { name: 'Ignored category', category: 'skip' }
+    {
+      github_id: 'example/excluded',
+      name: 'Excluded',
+      group_id: 'abc',
+      monthly_downloads: 3,
+      show: false
+    },
+    {
+      github_id: 'example/other-category',
+      name: 'Other category',
+      category: 'skip'
+    }
   ]
   const result = prepareProjects(input, config, now)
   const group = result.find((project) => project.group)!
@@ -531,24 +626,39 @@ test('group sums once, oldest/newest dates, case-insensitive refs and eligible c
   const visible = visibleProjects(groupProjects(result))
   assert.deepEqual(
     visible.map((project) => project.name),
-    ['Group']
+    ['Group', 'Other category']
   )
   assert.deepEqual(
     visible[0]!.projects!.map((project) => project.name).sort(),
     ['Child', 'Nested']
   )
   assert.throws(
-    () => prepareProjects([{ name: 'missing', group_id: 'no' }], config),
+    () =>
+      prepareProjects(
+        [{ github_id: 'example/missing', name: 'missing', group_id: 'no' }],
+        config
+      ),
     /Missing group/
   )
   assert.deepEqual(
-    prepareProjects([{ name: 'Same' }, { name: 'same' }], config).map(
-      (project) => project.name
-    ),
+    prepareProjects(
+      [
+        { github_id: 'example/first', name: 'Same' },
+        { github_id: 'example/second', name: 'same' }
+      ],
+      config
+    ).map((project) => project.name),
     ['Same', 'same']
   )
   assert.throws(
-    () => prepareProjects([{ name: 'Same' }, { name: 'Same' }], config),
+    () =>
+      prepareProjects(
+        [
+          { github_id: 'example/same', name: 'First' },
+          { github_id: 'EXAMPLE/SAME', name: 'Second' }
+        ],
+        config
+      ),
     /Duplicate/
   )
 })
@@ -556,6 +666,7 @@ test('group sums once, oldest/newest dates, case-insensitive refs and eligible c
 test('category tiers use interpolated 90/60 percentiles and sorting honors stars', () => {
   const input = [10, 20, 30, 40, 50].map((projectrank, index) => ({
     name: String(index),
+    github_id: `example/project-${index}`,
     projectrank,
     category: 'one',
     star_count: 5 - index
@@ -590,6 +701,7 @@ test('confirmed missing repositories stay auditable without rank, visibility, or
   const original = structuredClone(missing)
   const healthy = [10, 20, 30, 40, 50].map((projectrank) => ({
     name: `Healthy ${projectrank}`,
+    github_id: `example/healthy-${projectrank}`,
     projectrank
   }))
   const result = prepareProjects([missing, ...healthy], config, now)
@@ -635,6 +747,7 @@ for (const status of ['not_found', 'blocked'] as const) {
     const input: Project[] = [
       {
         name: 'Collection',
+        github_id: 'example/collection',
         group: true,
         group_id: 'COLLECTION',
         projectrank: 99,
@@ -646,6 +759,7 @@ for (const status of ['not_found', 'blocked'] as const) {
         projects: [
           {
             name: 'Healthy member',
+            github_id: 'example/healthy-member',
             star_count: 123,
             monthly_downloads: 11,
             created_at: '2020-01-01',
@@ -713,7 +827,7 @@ for (const status of ['not_found', 'blocked'] as const) {
 
 test('archived repositories remain eligible under the existing filters', () => {
   const [project] = prepareProjects(
-    [{ name: 'Archived', archived: true }],
+    [{ github_id: 'example/archived', name: 'Archived', archived: true }],
     config,
     now
   )
@@ -723,25 +837,52 @@ test('archived repositories remain eligible under the existing filters', () => {
 
 test('hide_archived filters only true archive status, including resources and groups', () => {
   const input: Project[] = [
-    { name: 'Archived', archived: true, show: true },
-    { name: 'Active', archived: false },
-    { name: 'Unknown' },
-    { name: 'Resource', resource: true, archived: true },
+    {
+      github_id: 'example/archived',
+      name: 'Archived',
+      archived: true,
+      show: true
+    },
+    { github_id: 'example/active', name: 'Active', archived: false },
+    { github_id: 'example/unknown', name: 'Unknown' },
+    {
+      github_id: 'example/resource',
+      name: 'Resource',
+      resource: true,
+      archived: true
+    },
     {
       name: 'Group',
+      github_id: 'example/group',
       group: true,
       group_id: 'g',
       projects: [
-        { name: 'Archived child', archived: true, star_count: 7 },
-        { name: 'Active child', archived: false, star_count: 3 }
+        {
+          github_id: 'example/archived-child',
+          name: 'Archived child',
+          archived: true,
+          star_count: 7
+        },
+        {
+          github_id: 'example/active-child',
+          name: 'Active child',
+          archived: false,
+          star_count: 3
+        }
       ]
     },
     {
       name: 'Archived heading',
+      github_id: 'example/archived-heading',
       group: true,
       group_id: 'a',
       archived: true,
-      projects: [{ name: 'Hidden with heading' }]
+      projects: [
+        {
+          github_id: 'example/hidden-with-heading',
+          name: 'Hidden with heading'
+        }
+      ]
     }
   ]
   const defaults = prepareProjects(input, config, now)
@@ -778,10 +919,17 @@ test('ordinary hidden group headings still hide their members', () => {
     [
       {
         name: 'Hidden group',
+        github_id: 'example/hidden-group',
         group: true,
         group_id: 'hidden',
         show: false,
-        projects: [{ name: 'Healthy member', star_count: 123 }]
+        projects: [
+          {
+            github_id: 'example/healthy-member',
+            name: 'Healthy member',
+            star_count: 123
+          }
+        ]
       }
     ],
     config,
@@ -796,11 +944,18 @@ for (const status of ['not_found', 'blocked'] as const) {
       [
         {
           name: 'Missing group',
+          github_id: 'example/missing-group',
           group: true,
           group_id: 'missing',
           projectrank: 99,
           metadata: { github_unavailable: status },
-          projects: [{ name: 'Healthy member', star_count: 123 }]
+          projects: [
+            {
+              github_id: 'example/healthy-member',
+              name: 'Healthy member',
+              star_count: 123
+            }
+          ]
         }
       ],
       config,

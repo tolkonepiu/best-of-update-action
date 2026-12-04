@@ -12,16 +12,16 @@ try {
   await writeFile(
     projects,
     `
+configuration:
+  use_homepage: true
 projects:
   - name: Visible project
     github_id: example/visible
     description: A complete static test project
-    homepage: https://example.com/project
-    license: MIT
     projectrank: 20
     star_count: 200
   - name: Excluded project
-    homepage: https://example.com/excluded
+    github_id: example/excluded
     star_count: 0
     show: true
 `
@@ -31,7 +31,7 @@ projects:
     name: 'visible',
     nameWithOwner: 'example/visible',
     description: 'Source action GitHub fixture',
-    homepageUrl: 'https://example.com/project',
+    homepageUrl: null,
     createdAt: '2020-01-01T00:00:00Z',
     pushedAt: timestamp,
     licenseInfo: { spdxId: 'MIT' },
@@ -51,14 +51,21 @@ projects:
   }
   const bootstrap = `
     const repository = ${JSON.stringify(repository)};
-    globalThis.fetch = async input => {
+    globalThis.fetch = async (input, init) => {
       const url = String(input);
       if (url.endsWith('/graphql')) {
         console.log('SMOKE_GITHUB_REQUEST');
-        return Response.json({data:{repository}});
+        const body = JSON.parse(init.body);
+        const excluded = body.variables.repo === 'excluded';
+        return Response.json({data:{repository: excluded ? {
+          ...repository,
+          nameWithOwner: 'example/excluded',
+          stargazers: {totalCount: 0}
+        } : repository}});
       }
+      const repo = url.includes('/repos/example/excluded/') ? 'excluded' : 'visible';
       if (url.endsWith('/license')) return Response.json({
-        html_url: 'https://github.com/example/visible/blob/main/LICENSE'
+        html_url: 'https://github.com/example/' + repo + '/blob/main/LICENSE'
       });
       if (url.includes('/releases?')) return Response.json([{
         tag_name: 'v1.0.0',
@@ -70,7 +77,7 @@ projects:
       if (url.includes('/commits?')) return Response.json(
         [{commit: {committer: {date: repository.pushedAt}}}],
         {headers: {
-          link: '<https://api.github.com/repos/example/visible/commits?page=' +
+          link: '<https://api.github.com/repos/example/' + repo + '/commits?page=' +
             (new URL(url).searchParams.has('since') ? 1 : 12) + '>; rel="last"'
         }}
       );
@@ -94,9 +101,12 @@ projects:
     })
   const success = invoke()
   assert.equal(success.status, 0, success.stdout + success.stderr)
-  assert.match(success.stdout, /SMOKE_GITHUB_REQUEST/)
+  assert.equal(success.stdout.match(/SMOKE_GITHUB_REQUEST/g)?.length, 2)
   const markdown = await readFile(path.join(root, 'README.md'), 'utf8')
-  assert.match(markdown, /Visible project/)
+  assert.match(
+    markdown,
+    /href="https:\/\/github.com\/example\/visible">Visible project<\/a>/
+  )
   assert.match(
     markdown,
     /href="https:\/\/github.com\/example\/visible\/blob\/main\/LICENSE">MIT<\/a>/
@@ -110,7 +120,10 @@ projects:
   assert.match(changes, /Visible project/)
   assert.doesNotMatch(changes, /Excluded project/)
   assert.match(await readFile(outputs, 'utf8'), /project_count/)
-  await writeFile(projects, 'projects: [{name: bad, homepage: {}}]\n')
+  await writeFile(
+    projects,
+    'projects: [{github_id: example/bad, homepage: https://example.com}]\n'
+  )
   const failure = invoke()
   assert.equal(failure.status, 1, failure.stdout + failure.stderr)
   assert.equal(await readFile(path.join(root, 'README.md'), 'utf8'), markdown)

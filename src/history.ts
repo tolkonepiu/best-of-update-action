@@ -21,14 +21,17 @@ export function getChanges(
   config: Config
 ): Changes {
   const old = new Map(
-    previous.map((project) => [project.name, project.projectrank])
+    previous.map((project) => [project.github_id.toLowerCase(), project])
   )
+  for (const project of previous) {
+    const alias = project.updated_github_id?.toLowerCase()
+    if (alias && !old.has(alias)) old.set(alias, project)
+  }
   const changes: Changes = { added: [], up: [], down: [] }
   for (const heading of currentVisible) {
     for (const project of [...(heading.projects ?? []), heading]) {
       if (
         project.resource ||
-        project.ignore ||
         project.show === false ||
         project.metadata?.github_unavailable
       )
@@ -36,10 +39,10 @@ export function getChanges(
       const copy = { ...project }
       delete copy.trending
       delete copy.new_addition
-      if (!old.has(project.name))
-        changes.added.push({ ...copy, new_addition: true })
+      const match = old.get(project.github_id.toLowerCase())
+      if (!match) changes.added.push({ ...copy, new_addition: true })
       else {
-        const before = old.get(project.name)
+        const before = match.projectrank
         if (before === undefined || project.projectrank === undefined) continue
         const delta = project.projectrank - before
         if (delta && Math.abs(delta) <= 10)
@@ -71,21 +74,14 @@ export function parseHistory(
       skip_empty_lines: true
     })
   )
-  return records.map((record, index) => {
+  return records.map((record) => {
     const output: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(record)) {
-      if (
-        !key ||
-        /^Unnamed: \d+$/.test(key) ||
-        key === 'projects' ||
-        value === ''
-      )
-        continue
+      if (value === '') continue
       output[key] = value
     }
-    if (typeof output.name !== 'string' || !output.name)
-      throw new Error(`History row ${index + 2} requires name`)
     const project = historyRecordSchema.parse(output)
+    project.name ??= project.github_id
     for (const key of Object.keys(project) as (keyof typeof project)[])
       if (project[key] === undefined) delete project[key]
     return project

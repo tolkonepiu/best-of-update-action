@@ -16,11 +16,6 @@ function metricText(value: string): string {
   )
 }
 
-function link(label: string, href: unknown): string {
-  const valid = url(href)
-  return valid ? `[${text(label)}](<${valid}>)` : text(label)
-}
-
 function compact(value: number): string {
   const rounded = Number(
     new Intl.NumberFormat('en-US', {
@@ -129,7 +124,6 @@ function row(
   includeHidden = false
 ): string {
   if (
-    project.ignore ||
     project.metadata?.github_unavailable ||
     (!includeHidden && project.show === false)
   )
@@ -152,17 +146,17 @@ function row(
       label: id,
       name: id
     }
-    if (label.ignore) continue
     const image = url(label.image)
     const badge = `<code>${image ? `<img src="${html(image)}" style="display:inline;" width="13" height="13">` : ''}${html(label.name ?? id)}</code>`
     const href = url(label.url)
     metadata += ` ${href ? `<a href="${html(href)}">${badge}</a>` : badge}`
   }
   const metric = metrics(project, config, now)
+  const displayName = project.name?.trim() ? project.name : project.github_id
   const width = Math.max(
     config.max_description_length,
     105 -
-      Array.from(project.name).length * 1.3 -
+      Array.from(displayName).length * 1.3 -
       Array.from(metric).length -
       (licenseLength ? licenseLength + 2 : 0) -
       (project.labels?.length ?? 0) * 5
@@ -172,8 +166,8 @@ function row(
   const desc = description(project, config, roundedWidth)
   const href = projectUrl(project, config, presentations)
   const name = href
-    ? `<a href="${html(href)}">${html(project.name)}</a>`
-    : html(project.name)
+    ? `<a href="${html(href)}">${html(displayName)}</a>`
+    : html(displayName)
   const summary = `<b>${name}</b>${metric} - ${desc}${metadata}`
   if (project.resource)
     return `🔗&nbsp;<b>${name}</b>${metric}  ${desc ? `- ${desc}` : ''}${metadata}\n\n`
@@ -181,7 +175,7 @@ function row(
   let result = `<details><summary>${summary}</summary>\n\n`
   if (project.group) {
     const children = (project.projects ?? []).filter(
-      (child) => !child.ignore && !child.metadata?.github_unavailable
+      (child) => !child.metadata?.github_unavailable
     )
     const shown = children.filter((child) => child.show !== false)
     const hidden = children.length - shown.length
@@ -191,7 +185,7 @@ function row(
   } else {
     let hasDetails = false
     for (const presentation of presentations) {
-      const { id, metrics, installUrl } = presentation.select(project)
+      const { id, metrics } = presentation.select(project)
       const href = presentationUrl(project, presentation)
       if (presentation.showWhen === 'id' ? !id : !href) continue
       hasDetails = true
@@ -217,7 +211,6 @@ function row(
         const command = presentation.install?.(id)
         if (command)
           result += `${presentation.installLeadingNewline ? '\n' : ''}\t\`\`\`\n\t${command}\n\t\`\`\`\n`
-        if (url(installUrl)) result += `\t${link(id, installUrl)}\n`
       }
     }
     if (!hasDetails) result += '- _No project information available._\n'
@@ -263,9 +256,8 @@ export function renderList(
   }
   const displayed = categories.filter(
     (category) =>
-      !category.ignore &&
-      (!(config.hide_empty_categories || category.category === 'others') ||
-        byCategory.has(category.category))
+      !(config.hide_empty_categories || category.category === 'others') ||
+      byCategory.has(category.category)
   )
   const leaves = selected.flatMap((project) =>
     project.group && project.show !== false
@@ -309,7 +301,7 @@ export function renderList(
     if (config.show_labels_in_legend)
       for (const label of document.labels) {
         const image = url(label.image)
-        if (!label.ignore && label.description && image)
+        if (label.description && image)
           result += `- <img src="${html(image)}" style="display:inline;" width="13" height="13">&nbsp; ${text(label.description)}\n`
       }
     result += '\n'

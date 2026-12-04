@@ -3,32 +3,56 @@ import test from 'node:test'
 import { defaultConfig } from '../src/config.ts'
 import { getChanges, parseHistory, writeHistory } from '../src/history.ts'
 import type { Project } from '../src/model.ts'
+import { providerDefinitions } from '../src/providers/index.ts'
 
 test('legacy pandas CSV unnamed index, Python booleans, empty counts', () => {
   const projects = parseHistory(
-    ",name,projectrank,show,star_count,labels\n0,Sample,10,True,,\"['one', 'two']\"\n1,Hidden,0,False,0,[]\n"
+    ",github_id,name,projectrank,show,star_count,labels\n0,owner/sample,Sample,10,True,,\"['one', 'two']\"\n1,owner/hidden,Hidden,0,False,0,[]\n"
   )
   assert.deepEqual(projects, [
-    { name: 'Sample', projectrank: 10, show: true, labels: ['one', 'two'] },
-    { name: 'Hidden', projectrank: 0, show: false, star_count: 0, labels: [] }
+    {
+      github_id: 'owner/sample',
+      name: 'Sample',
+      projectrank: 10,
+      show: true,
+      labels: ['one', 'two']
+    },
+    {
+      github_id: 'owner/hidden',
+      name: 'Hidden',
+      projectrank: 0,
+      show: false,
+      star_count: 0,
+      labels: []
+    }
   ])
 })
 
 test('CSV roundtrip preserves all flat rows, exact identities and metadata JSON', () => {
   const projects: Project[] = [
     {
-      name: '=literal identity',
+      github_id: 'Owner/Literal',
+      updated_github_id: 'NewOwner/Literal',
+      name: '=literal display name',
       projectrank: 0,
       show: false,
       description: 'comma, quote " and\nnewline',
       labels: ['a'],
-      metadata: { arbitrary: ['a', 1], nested: { ok: true }, commercial: true }
+      metadata: {
+        arbitrary: ['a', 1],
+        nested: { ok: true },
+        commercial: true,
+        monthly_download_sources: { npm: 12, pypi: 0 }
+      }
     },
     {
       name: 'Visible',
+      github_id: 'owner/visible',
+      homepage: 'https://example.com',
+      license: 'MIT',
+      license_url: 'https://github.com/owner/visible/blob/main/LICENSE',
       show: true,
-      star_count: 0,
-      license_info: { status: 'spdx', expression: 'MIT', raw: 'MIT' }
+      star_count: 0
     }
   ]
   const csv = writeHistory(projects)
@@ -36,15 +60,27 @@ test('CSV roundtrip preserves all flat rows, exact identities and metadata JSON'
   assert.deepEqual(parseHistory(csv), projects)
   assert.equal(writeHistory(parseHistory(csv)), csv)
   assert.throws(
-    () => parseHistory('name,projectrank\nBroken,not-number\n'),
+    () => parseHistory('github_id,projectrank\nowner/broken,not-number\n'),
     /Invalid history number/
   )
 })
 
 test('CSV stores scores with one decimal without rounding the in-memory sort key', () => {
   const projects: Project[] = [
-    { name: 'fractional', projectrank: 15, score: 15.149, monorepo: true },
-    { name: 'integer', projectrank: 12, score: 12, monorepo: false }
+    {
+      github_id: 'owner/fractional',
+      name: 'fractional',
+      projectrank: 15,
+      score: 15.149,
+      monorepo: true
+    },
+    {
+      github_id: 'owner/integer',
+      name: 'integer',
+      projectrank: 12,
+      score: 12,
+      monorepo: false
+    }
   ]
   const csv = writeHistory(projects)
   assert.match(csv, /15\.1/)
@@ -56,60 +92,76 @@ test('CSV stores scores with one decimal without rounding the in-memory sort key
   ])
   assert.equal(writeHistory(parseHistory(csv)), csv)
   for (const value of ['-1', 'Infinity', 'not-number'])
-    assert.throws(() => parseHistory(`name,score\ninvalid,${value}\n`))
+    assert.throws(() =>
+      parseHistory(`github_id,score\nowner/invalid,${value}\n`)
+    )
 })
 
-test('history preserves pandas timestamps, unknown metrics and arbitrary CSV columns', () => {
+test('history preserves pandas timestamps and custom metadata but strips unknown CSV columns', () => {
   const timestamp = '2026-03-09 07:46:05+00:00'
   const projects = parseHistory(
-    `Unnamed: 0,name,projectrank,star_count,monthly_downloads,created_at,extra_column,metadata\n0,Case,10.0,,NaN,${timestamp},untouched,"{""nested"":{""values"":[1,true,null]}}"\n1,case,-2,0,12,${timestamp},second,\n`
+    `Unnamed: 0,github_id,name,projectrank,star_count,monthly_downloads,created_at,extra_column,metadata\n0,owner/first,Case,10.0,,NaN,${timestamp},untouched,"{""nested"":{""values"":[1,true,null]}}"\n1,owner/second,case,-2,0,12,${timestamp},second,\n`
   )
   assert.deepEqual(projects, [
     {
       name: 'Case',
+      github_id: 'owner/first',
       projectrank: 10,
       created_at: timestamp,
-      extra_column: 'untouched',
       metadata: { nested: { values: [1, true, null] } }
     },
     {
       name: 'case',
+      github_id: 'owner/second',
       projectrank: -2,
       star_count: 0,
       monthly_downloads: 12,
-      created_at: timestamp,
-      extra_column: 'second'
+      created_at: timestamp
     }
   ])
   assert.deepEqual(parseHistory(writeHistory(projects)), projects)
 })
 
-test('history retains unknown columns named after inherited object properties', () => {
+test('history strips prototype-named columns and safely preserves custom metadata', () => {
   const prototype = Object.getOwnPropertyDescriptors(Object.prototype)
-  for (const key of ['constructor', 'toString']) {
-    const projects = parseHistory(`name,${key}\nExample,legacy\n`)
-    assert.deepEqual(projects, [{ name: 'Example', [key]: 'legacy' }])
-    assert.ok(Object.hasOwn(projects[0], key))
+  for (const key of ['__proto__', 'constructor', 'toString']) {
+    const projects = parseHistory(`github_id,${key}\nowner/example,legacy\n`)
+    assert.deepEqual(projects, [
+      { github_id: 'owner/example', name: 'owner/example' }
+    ])
+    assert.ok(!Object.hasOwn(projects[0], key))
     assert.equal(Object.getPrototypeOf(projects[0]), Object.prototype)
     assert.deepEqual(parseHistory(writeHistory(projects)), projects)
   }
+  const metadata = JSON.parse(
+    '{"__proto__":{"polluted":true},"constructor":{"custom":1},"nested":{"value":2}}'
+  )
+  const projects: Project[] = [
+    { github_id: 'owner/custom', name: 'Custom', metadata }
+  ]
+  const restored = parseHistory(writeHistory(projects))
+  assert.deepEqual(restored[0].metadata, {
+    constructor: { custom: 1 },
+    nested: { value: 2 }
+  })
+  assert.ok(!Object.hasOwn(restored[0].metadata!, '__proto__'))
+  assert.equal(Object.getPrototypeOf(restored[0].metadata), Object.prototype)
+  assert.deepEqual(parseHistory(writeHistory(restored)), restored)
   assert.deepEqual(
     Object.getOwnPropertyDescriptors(Object.prototype),
     prototype
   )
 })
 
-test('CSV representation belongs to fields, never to ID spellings or unknown column suffixes', () => {
+test('CSV representation preserves active ID spellings and strips unknown column suffixes', () => {
   const projects = parseHistory(
-    'name,npm_id,greasy_fork_id,legacy_count,legacy_enabled,description\n001,0002,003,0004,False,NaN\n'
+    'github_id,name,npm_id,greasy_fork_id,legacy_count,legacy_enabled,description\nowner/example,001,0002,003,0004,False,NaN\n'
   )
   assert.deepEqual(projects, [
     {
       name: '001',
+      github_id: 'owner/example',
       npm_id: '0002',
-      greasy_fork_id: '003',
-      legacy_count: '0004',
-      legacy_enabled: 'False',
       description: 'NaN'
     }
   ])
@@ -119,56 +171,32 @@ test('CSV representation belongs to fields, never to ID spellings or unknown col
   )
 })
 
-test('history rejects malformed normalized records and impossible license-info variants', () => {
-  const invalidRecords = [
-    'name,show\nBroken,maybe\n',
-    'name,star_count\nBroken,Infinity\n',
-    'name,star_count\nBroken,-1\n',
-    'name,created_at\nBroken,not-a-date\n',
-    'name,metadata\nBroken,[]\n',
-    'name,labels\nBroken,{}\n',
-    'name,labels\nBroken,"[1]"\n',
-    'name,license_info\nBroken,{}\n',
-    'name,license_info\nBroken,"{""status"":""spdx""}"\n',
-    'name,license_info\nBroken,"{""status"":""custom""}"\n',
-    'name,license_info\nBroken,"{""status"":""invalid""}"\n',
-    'name,license_info\nBroken,"{""status"":""none"",""expression"":""MIT""}"\n',
-    'name,metadata\nBroken,"{""commercial"":""yes""}"\n'
+test('history rejects malformed supported fields and metadata', () => {
+  const invalidFields = [
+    ['show', 'maybe'],
+    ['star_count', 'Infinity'],
+    ['star_count', '-1'],
+    ['created_at', 'not-a-date'],
+    ['metadata', '[]'],
+    ['labels', '{}'],
+    ['labels', '"[1]"'],
+    ['metadata', '"{""monthly_download_sources"":{""npm"":-1}}"'],
+    ['metadata', '"{""monthly_download_sources"":{""npm"":""12""}}"'],
+    ['metadata', '"{""monthly_download_sources"":[]}"'],
+    ['metadata', '"{""commercial"":""yes""}"']
   ]
-  for (const csv of invalidRecords) {
+  for (const [field, value] of invalidFields) {
+    const csv = `github_id,${field}\nowner/broken,${value}\n`
     assert.throws(() => parseHistory(csv), csv)
   }
 })
 
-test('history roundtrips every valid license-info variant', () => {
-  const projects: Project[] = [
-    {
-      name: 'SPDX',
-      license_info: { status: 'spdx', expression: 'MIT', raw: 'MIT' }
-    },
-    {
-      name: 'Custom',
-      license_info: {
-        status: 'custom',
-        raw: 'Custom terms',
-        url: 'https://example.org/license'
-      }
-    },
-    {
-      name: 'Unknown',
-      license_info: { status: 'unknown', raw: 'NOASSERTION' }
-    },
-    { name: 'None', license_info: { status: 'none' } }
-  ]
-  assert.deepEqual(parseHistory(writeHistory(projects)), projects)
-})
-
-test('history preserves signed fan scores and historical shortened license URLs', () => {
+test('history preserves signed ranks and historical shortened license URLs', () => {
   const projects: Project[] = [
     {
       name: 'Historical',
+      github_id: 'owner/historical',
       projectrank: -3,
-      greasy_fork_fan_score: -2,
       license: 'https://bit.ly/old-license',
       license_url: 'https://git.io/old-source'
     }
@@ -176,27 +204,91 @@ test('history preserves signed fan scores and historical shortened license URLs'
   assert.deepEqual(parseHistory(writeHistory(projects)), projects)
 })
 
-test('changes flatten eligible grouped children only, cap directions, ignore >10, no mutation', () => {
+test('old CSV drops retired columns and download sources without changing ID/rank comparisons', () => {
+  const retired = [
+    'docs_url',
+    'license_info',
+    'disabled',
+    'github_latest_release_published_at',
+    ...['cargo', 'conda', 'greasy_fork', 'maven', 'go'].flatMap((prefix) => [
+      `${prefix}_id`,
+      `${prefix}_url`,
+      `${prefix}_monthly_downloads`,
+      `${prefix}_latest_release_published_at`
+    ]),
+    ...['helm', 'brew', 'apt', 'yum', 'snap', 'dnf', 'yay'].flatMap(
+      (prefix) => [`${prefix}_id`, `${prefix}_url`]
+    ),
+    'unknown_column'
+  ]
+  const csv =
+    `github_id,updated_github_id,projectrank,npm_id,${retired.join(',')},metadata\n` +
+    `Old/Repo,Current/Repo,12,0002,${retired.map(() => 'obsolete').join(',')},"{""monthly_download_sources"":{""npm"":5,""cargo"":-1,""conda"":null,""greasy_fork"":""bad"",""maven"":{},""go"":[],""unknown"":false},""custom"":{""keep"":true}}"\n`
+  const previous = parseHistory(csv)
+  assert.deepEqual(previous, [
+    {
+      github_id: 'Old/Repo',
+      updated_github_id: 'Current/Repo',
+      name: 'Old/Repo',
+      projectrank: 12,
+      npm_id: '0002',
+      metadata: {
+        monthly_download_sources: { npm: 5 },
+        custom: { keep: true }
+      }
+    }
+  ])
+  const rewritten = writeHistory(previous)
+  const columns = rewritten.split('\n')[0].split(',')
+  for (const key of retired) assert.ok(!columns.includes(key), key)
+  assert.deepEqual(parseHistory(rewritten), previous)
+  const changes = getChanges(
+    [{ github_id: 'CURRENT/Repo', projectrank: 14 }],
+    previous,
+    defaultConfig
+  )
+  assert.deepEqual(changes.added, [])
+  assert.equal(changes.up[0]?.trending, 2)
+})
+
+test('history download-source filtering follows the supplied active registry', () => {
+  const csv =
+    'github_id,metadata\nowner/example,"{""monthly_download_sources"":{""npm"":""obsolete"",""pypi"":7},""custom"":true}"\n'
+  assert.throws(() => parseHistory(csv))
+  const registry = providerDefinitions.filter(({ id }) => id !== 'npm')
+  assert.deepEqual(parseHistory(csv, registry)[0].metadata, {
+    monthly_download_sources: { pypi: 7 },
+    custom: true
+  })
+})
+
+test('changes flatten eligible grouped children only, cap directions, skip >10, no mutation', () => {
   const visible: Project[] = [
     {
       name: 'Group',
+      github_id: 'owner/group',
       group: true,
       projectrank: 10,
       projects: [
-        { name: 'Child', projectrank: 12 },
-        { name: 'Excluded', projectrank: 100, show: false }
+        { github_id: 'owner/child', name: 'Child', projectrank: 12 },
+        {
+          github_id: 'owner/excluded',
+          name: 'Excluded',
+          projectrank: 100,
+          show: false
+        }
       ]
     },
-    { name: 'Up', projectrank: 13 },
-    { name: 'Down', projectrank: 8 },
-    { name: 'Down second', projectrank: 9 },
-    { name: 'Huge', projectrank: 21 },
-    { name: 'New', projectrank: 5 },
-    { name: 'Resource', resource: true }
+    { github_id: 'owner/up', name: 'Up', projectrank: 13 },
+    { github_id: 'owner/down', name: 'Down', projectrank: 8 },
+    { github_id: 'owner/down-second', name: 'Down second', projectrank: 9 },
+    { github_id: 'owner/huge', name: 'Huge', projectrank: 21 },
+    { github_id: 'owner/new', name: 'New', projectrank: 5 },
+    { github_id: 'owner/resource', name: 'Resource', resource: true }
   ]
   const before = structuredClone(visible)
-  const previous = ['Group', 'Child', 'Up', 'Down', 'Down second', 'Huge'].map(
-    (name) => ({ name, projectrank: 10 })
+  const previous = ['group', 'child', 'up', 'down', 'down-second', 'huge'].map(
+    (repo) => ({ github_id: `owner/${repo}`, projectrank: 10 })
   )
   const changes = getChanges(visible, previous, {
     ...defaultConfig,
@@ -216,4 +308,42 @@ test('changes flatten eligible grouped children only, cap directions, ignore >10
   )
   assert.deepEqual(visible, before)
   assert.equal(changes.added[0]!.new_addition, true)
+})
+
+test('history requires a GitHub ID and defaults the display name to it', () => {
+  assert.deepEqual(parseHistory('github_id\nOwner/Repo\n'), [
+    { github_id: 'Owner/Repo', name: 'Owner/Repo' }
+  ])
+  assert.throws(() => parseHistory('name\nNo repository\n'), /github_id/)
+})
+
+test('changes match either previous GitHub ID column, regardless of name or case', () => {
+  const previous = parseHistory(
+    'github_id,updated_github_id,name,projectrank\n' +
+      'owner/direct,,Old name,10\n' +
+      'old/renamed,Current/Renamed,Renamed repository,12\n' +
+      'old/unranked,current/unranked,Unranked,\n'
+  )
+  const changes = getChanges(
+    [
+      { github_id: 'OWNER/Direct', name: 'Different name', projectrank: 13 },
+      { github_id: 'current/renamed', projectrank: 11 },
+      { github_id: 'current/unranked', projectrank: 10 },
+      { github_id: 'owner/new', name: 'Old name', projectrank: 10 }
+    ],
+    previous,
+    defaultConfig
+  )
+  assert.deepEqual(
+    changes.added.map(({ github_id }) => github_id),
+    ['owner/new']
+  )
+  assert.deepEqual(
+    changes.up.map(({ trending }) => trending),
+    [3]
+  )
+  assert.deepEqual(
+    changes.down.map(({ trending }) => trending),
+    [-1]
+  )
 })

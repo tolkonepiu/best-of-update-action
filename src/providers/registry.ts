@@ -48,11 +48,8 @@ export function createDownloadSourceSchema<D extends ProviderDefinitions>(
 
 export function packageUrl(
   rawId: string,
-  encodedHref: (id: string) => string,
-  separator: '/' | ':' = '/'
+  encodedHref: (id: string) => string
 ): string | undefined {
   if (!rawId || /[\s<>`"'\\]/.test(rawId)) return undefined
-  return encodedHref(
-    rawId.split(separator).map(encodeURIComponent).join(separator)
-  )
+  return encodedHref(rawId.split('/').map(encodeURIComponent).join('/'))
 }

@@ -20,7 +20,7 @@ function downloadSources(
   project: Project
 ): Partial<Record<DownloadSource, number>> {
   const sources = { ...project.metadata?.monthly_download_sources }
-  for (const source of ['npm', 'pypi', 'cargo'] as const) {
+  for (const source of ['npm', 'pypi'] as const) {
     const value = project[`${source}_monthly_downloads`]
     if (value !== undefined) sources[source] ??= value
   }
@@ -93,14 +93,6 @@ export function calculateProjectScore(
   )
 }
 
-export function calculateProjectRank(
-  project: Project,
-  now = new Date(),
-  config: Config = defaultConfig
-): number {
-  return Math.round(calculateProjectScore(project, now, config))
-}
-
 const sums = [
   'commit_count',
   'recent_commit_count',
@@ -123,7 +115,7 @@ const dates = [
 ] as const
 
 function eligible(project: Project, config: Config, now: Date): boolean {
-  if (!project.name || project.ignore || project.show === false) return false
+  if (project.show === false) return false
   if (config.hide_archived && project.archived === true) return false
   if ((project.description?.length ?? 0) < config.min_description_length)
     return false
@@ -133,9 +125,6 @@ function eligible(project: Project, config: Config, now: Date): boolean {
   )
     return false
   if ((project.star_count ?? 0) < config.min_stars) return false
-  if (config.require_homepage && !project.homepage) return false
-  if (config.require_repo && !(project.github_id || project.github_url))
-    return false
   const license = normalizeLicense(project.license, project.license_url)
   if (
     config.require_license &&
@@ -264,7 +253,7 @@ export function prepareProjects(
 
 export function groupProjects(projects: Project[]): Project[] {
   const eligible = projects.filter(
-    (project) => !project.ignore && !project.metadata?.github_unavailable
+    (project) => !project.metadata?.github_unavailable
   )
   const groups = new Map(
     eligible

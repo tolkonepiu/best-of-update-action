@@ -7,6 +7,7 @@ import {
   type ProviderShape
 } from '../providers/registry.ts'
 import {
+  githubIdSchema,
   nonEmptyStringSchema,
   nonNegativeNumberSchema,
   yamlDateSchema,
@@ -21,48 +22,30 @@ export {
 
 export const downloadSourceSchema =
   createDownloadSourceSchema(providerDefinitions)
-export const releaseDownloadsSchema = z.discriminatedUnion('status', [
-  z.strictObject({
-    status: z.literal('complete'),
-    total: nonNegativeNumberSchema,
-    monthly: nonNegativeNumberSchema.optional()
-  }),
-  z.strictObject({ status: z.literal('incomplete') })
-])
-
-export const licenseInfoSchema = z.discriminatedUnion('status', [
-  z.strictObject({
-    status: z.literal('spdx'),
-    expression: nonEmptyStringSchema,
-    raw: nonEmptyStringSchema,
-    url: nonEmptyStringSchema.optional()
-  }),
-  z.strictObject({
-    status: z.literal('custom'),
-    raw: nonEmptyStringSchema,
-    url: nonEmptyStringSchema
-  }),
-  z.strictObject({
-    status: z.literal('unknown'),
-    raw: nonEmptyStringSchema,
-    url: nonEmptyStringSchema.optional()
-  }),
-  z.strictObject({
-    status: z.literal('none'),
-    url: nonEmptyStringSchema.optional()
-  })
-])
 
 function createProjectMetadataSchema<D extends ProviderDefinitions>(
-  registry: D
+  registry: D,
+  mode: SchemaMode = 'input'
 ) {
+  const source = createDownloadSourceSchema(registry)
+  const downloads = z.partialRecord(source, nonNegativeNumberSchema).optional()
   return z.looseObject({
-    monthly_download_sources: z
-      .partialRecord(
-        createDownloadSourceSchema(registry),
-        nonNegativeNumberSchema
-      )
-      .optional(),
+    monthly_download_sources:
+      mode === 'history'
+        ? z.preprocess(
+            (value) =>
+              value !== null &&
+              typeof value === 'object' &&
+              !Array.isArray(value)
+                ? Object.fromEntries(
+                    Object.entries(value).filter(
+                      ([key]) => source.safeParse(key).success
+                    )
+                  )
+                : value,
+            downloads
+          )
+        : downloads,
     dockerhub_star_contribution: nonNegativeNumberSchema.optional(),
     github_unavailable: z.enum(['not_found', 'blocked']).optional(),
     github_block_reason: z.enum(['dmca', 'tos', 'legal', 'other']).optional(),
@@ -78,7 +61,7 @@ function metadataField<D extends ProviderDefinitions>(
   mode: SchemaMode
 ) {
   return historyField(
-    createProjectMetadataSchema(registry).optional(),
+    createProjectMetadataSchema(registry, mode).optional(),
     mode,
     'json'
   )
@@ -90,7 +73,9 @@ function commonFields(dateSchema: z.ZodType<string>, mode: SchemaMode) {
   const date = dateSchema.optional()
   const flag = historyField(z.boolean().optional(), mode, 'boolean')
   return {
-    name: nonEmptyStringSchema,
+    github_id: githubIdSchema,
+    updated_github_id: githubIdSchema.optional(),
+    name: text,
     description: text,
     category: text,
     labels: historyField(
@@ -99,18 +84,15 @@ function commonFields(dateSchema: z.ZodType<string>, mode: SchemaMode) {
       'labels'
     ),
     homepage: text,
-    docs_url: text,
     license: text,
     license_url: text,
     license_scope: text,
     license_note: text,
-    license_info: historyField(licenseInfoSchema.optional(), mode, 'json'),
     resource: flag,
     monorepo: flag,
     group: flag,
     group_id: text,
     show: flag,
-    ignore: flag,
     created_at: date,
     updated_at: date,
     last_commit_pushed_at: date,
@@ -133,22 +115,7 @@ function commonFields(dateSchema: z.ZodType<string>, mode: SchemaMode) {
     projectrank_placing: count,
     trending: historyField(z.number().optional(), mode, 'number'),
     new_addition: flag,
-    archived: flag,
-    disabled: flag,
-    helm_id: text,
-    helm_url: text,
-    brew_id: text,
-    brew_url: text,
-    apt_id: text,
-    apt_url: text,
-    yum_id: text,
-    yum_url: text,
-    snap_id: text,
-    snap_url: text,
-    dnf_id: text,
-    dnf_url: text,
-    yay_id: text,
-    yay_url: text
+    archived: flag
   }
 }
 
@@ -216,37 +183,31 @@ export function createProjectSchemas<const D extends ProviderDefinitions>(
 } {
   const shape = projectFields(yamlDateSchema, registry)
   const fields = z.object(shape) as z.ZodObject<ProjectShape<D>>
-  const project = z.strictObject({
-    ...shape,
-    projects: z.lazy(() => projects).optional()
-  }) as unknown as z.ZodType<ProjectFor<D>>
-  // Keep only ignored group identities for propagation; their metadata is never validated.
-  const projects: z.ZodType<ProjectFor<D>[]> = z
-    .array(z.union([z.looseObject({ ignore: z.literal(true) }), project]))
-    .transform((items) =>
-      items.flatMap((item) => {
-        if (!('ignore' in item) || item.ignore !== true)
-          return [item as ProjectFor<D>]
-        if (
-          'group' in item &&
-          item.group === true &&
-          'group_id' in item &&
-          typeof item.group_id === 'string'
-        )
-          return [
-            {
-              name:
-                'name' in item && typeof item.name === 'string'
-                  ? item.name
-                  : '',
-              group: true,
-              group_id: item.group_id,
-              ignore: true
-            } as unknown as ProjectFor<D>
-          ]
-        return []
+  const optionalText = z.preprocess(
+    (value) =>
+      value === null || (typeof value === 'string' && !value.trim())
+        ? undefined
+        : value,
+    nonEmptyStringSchema.optional()
+  )
+  const project = (
+    z
+      .strictObject({
+        ...shape,
+        name: optionalText,
+        description: optionalText,
+        projects: z.lazy(() => projects).optional()
       })
-    )
+      .omit({
+        homepage: true,
+        license: true,
+        license_url: true
+      }) as unknown as z.ZodType<ProjectFor<D>>
+  ).transform((item) => ({
+    ...item,
+    name: item.name ?? item.github_id
+  }))
+  const projects: z.ZodType<ProjectFor<D>[]> = z.array(project)
   return { fields, project, projects }
 }
 

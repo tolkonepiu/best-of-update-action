@@ -177,10 +177,9 @@ export async function run(options: RunOptions): Promise<RunResult> {
     now,
     runAbortController.signal
   )
-  const projects = document.projects.filter((project) => !project.ignore)
   const queue = new PQueue({ concurrency: 4 })
   const enriched = await Promise.all(
-    projects.map((input) =>
+    document.projects.map((input) =>
       queue.add(
         async () => {
           let project = input
@@ -195,7 +194,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
                     ? error.message
                     : 'Unknown metadata error'
                 const failure = new Error(
-                  `Metadata collection failed for "${project.name}" via ${provider.id}: ${reason}`,
+                  `Metadata collection failed for "${project.github_id}" via ${provider.id}: ${reason}`,
                   { cause: error }
                 )
                 // Abort before this task releases its slot, so queued projects cannot start.

@@ -53,7 +53,7 @@ configuration with repository secrets through `pull_request_target`.
 | `github_key` | `${{ github.token }}` | Token for GitHub metadata |
 | `projects_file` | `projects.yaml` | YAML path relative to the checkout root |
 
-Projects with a `github_id` require a token for GitHub metadata collection.
+GitHub metadata collection requires a token.
 Unavailable metrics remain unknown; authentication and rate-limit errors are
 not treated as success.
 Authenticated follow-up requests use GitHub's canonical repository name after
@@ -72,8 +72,13 @@ By default, history contains `YYYY-MM-DD_projects.csv` and
 `YYYY-MM-DD_changes.md`. The latest snapshot not later than the run date is used
 for comparison. Repeated runs on the same UTC day replace that day's files;
 older snapshots are not rewritten.
+An entry is new only if its `github_id` matches neither `github_id` nor
+`updated_github_id` in the previous snapshot (case-insensitive).
+CSV rows without `github_id` are not supported.
 
 CSV snapshots keep all processed entries with their `show` status for auditing.
+Retired fields are not written to new snapshots. If an earlier snapshot has
+retired columns, they are ignored when reading it for comparison.
 Ordinary filtered entries appear in collapsed sections in the main Markdown,
 but not in `latest-changes.md` or dated changes. Missing or GitHub-blocked
 repositories are excluded from all Markdown. CSV files are machine data:
@@ -97,22 +102,22 @@ labels:
     name: TypeScript
     description: Written in TypeScript
 projects:
-  - name: Example
-    github_id: owner/repository
+  - github_id: owner/repository
+    name: Example # Optional display name; defaults to owner/repository.
     category: tools
     labels: [typescript]
     description: A useful project
     npm_id: '@scope/package'
-    # Optional, manually verified licensing information:
-    license: MIT OR Apache-2.0
-    license_url: https://github.com/owner/repository/blob/main/LICENSE
+    # Optional annotations about the repository's license:
     license_scope: root package only
     license_note: Bundled components may have separate terms
 ```
 
-`projects` must be an array; an empty array is valid. Project names must be
-unique and are the identity keys used in history. GitHub IDs must be
-`owner/repo`, not URLs. Category and label references must be declared.
+`projects` must be an array; an empty array is valid. Every entry requires a
+`github_id` in `owner/repo` form, not a URL. GitHub IDs identify projects and
+must be unique ignoring case. The optional `name` is a display label that
+defaults to `github_id` when omitted or blank and need not be unique.
+Category and label references must be declared.
 Entries without a category belong to `others`.
 Unknown project keys are rejected; place custom data inside `metadata`.
 
@@ -130,7 +135,7 @@ Unknown configuration keys and invalid values are errors. See
 | `projectrank_popularity_weight`, `projectrank_adoption_weight` | 2, 1 |
 | `projectrank_maintenance_weight`, `projectrank_community_weight`, `projectrank_quality_weight` | 1, 1, 0.75 |
 | `projectrank_maintenance_cap`, `projectrank_community_cap` | 3, 2 |
-| `require_license`, `require_repo`, `require_homepage` | true, false, true |
+| `require_license` | true |
 | `use_homepage`, `hide_archived` | false, false |
 | `project_inactive_months`, `project_dead_months`, `project_new_months` | 6, 12, 6 |
 | `allowed_licenses` | Built-in list of 14 licenses; `[all]` allows any |
@@ -141,7 +146,6 @@ Unknown configuration keys and invalid values are errors. See
 | `category_heading`, `hide_empty_categories` | `simple` (or `robust`), false |
 | `hide_project_license`, `hide_license_risk` | false |
 | `show_labels_in_legend` | true |
-| `output_generator` | Only `markdown-list` |
 | `markdown_header_file`, `markdown_footer_file` | Not set |
 
 Zero month windows disable their age checks. Calculated ranks never fall below
@@ -149,11 +153,10 @@ zero. Filters apply equally to main entries, group
 children, and recent changes. `show: true` does not bypass them. Resources have
 rank zero and must also meet the configured filters.
 
-Project names link to a repository or package page by default. Set
-`use_homepage: true` to prefer the project's homepage instead, falling back to
-the provider link if the homepage is missing or invalid. Homepage-only entries,
-including resources, have plain-text names unless this option is enabled.
-Homepage collection, ranking, and `require_homepage` are unaffected.
+Project names link to their GitHub repository by default. Set
+`use_homepage: true` to prefer the URL in the repository's GitHub Website
+field. If it is missing or invalid, the name still links to the repository.
+A missing website does not make a project ineligible.
 
 Set `hide_archived: true` to filter archived repositories, including group
 children. Like other filtered entries, they remain in CSV history and collapsed
@@ -170,20 +173,19 @@ that root, and generated files must not overwrite input files or one another.
 ### Metadata and licensing
 
 GitHub is the only supported source-control service. Package integrations cover
-npm, PyPI, Cargo, Conda, Docker Hub, and Greasy Fork. Maven and Go provide links
-and installation hints without remote download statistics.
+npm, PyPI, and Docker Hub.
 
-Provider-specific `*_dependent_project_count` fields and release timestamps for
-PyPI, Cargo, Maven, and Go are manual-only metrics. Maven and Go URLs are optional
-manual overrides; default links are generated when rendering.
+Provider-specific `*_dependent_project_count` fields and the PyPI release
+timestamp are manual-only metrics.
 
-Legacy `docs_url`, `license_info`, `helm_*`, `brew_*`, `apt_*`, `yum_*`, `snap_*`,
-`dnf_*`, `yay_*`, `github_latest_release_published_at`, and
-`greasy_fork_latest_release_published_at` fields are accepted for compatibility
-and CSV storage, but are not collected or rendered.
+The `homepage`, `license`, and `license_url` fields come only from GitHub.
+They are stored in CSV history when available, not accepted in project YAML.
+An optional `description` in project YAML takes precedence over the GitHub
+repository description. Blank values are treated as unset. If neither source
+supplies a description, package registries do not fill it in.
 
-License badges link to the project's collected or explicitly supplied license
-file URL; without one, the label is plain text. Labels use `Unlicensed`,
+License badges link to the license file URL reported by GitHub; without one,
+the label is plain text. Labels use `Unlicensed`,
 `Unknown`, or `Custom` for absent, unclear, or custom terms respectively.
 SPDX identifiers and expressions retain their meaning:
 
@@ -193,11 +195,11 @@ SPDX identifiers and expressions retain their meaning:
 
 `NOASSERTION`, custom terms, and no detected license are distinct states.
 Multiple license files do not establish an `AND` or `OR` relationship.
-Use verified `license`, `license_scope`, `license_note`, and `license_url`
-values for component-specific terms. Vague names such as `GPL` or `BSD` are
-not expanded into guessed versions.
+`license_scope` and `license_note` can annotate component-specific terms
+without changing the detected license. Vague names such as `GPL` or `BSD`
+are not expanded into guessed versions.
 
-`require_license: false` does not bypass an allowlist for a supplied license.
+`require_license: false` does not bypass an allowlist for a detected license.
 `allowed_licenses: [all]` does not bypass `require_license`.
 
 ## Project rank
@@ -231,13 +233,12 @@ projectrank = round(score)
 | The default branch's `last_commit_pushed_at` is less than 3 months old | +1 |
 | The project was created at least 6 months ago | +1 |
 
-Registry downloads combine known npm, PyPI, Cargo, Conda, and Docker Hub monthly
-sources, without counting a provider twice. An explicit aggregate
+Registry downloads combine known npm, PyPI, and Docker Hub monthly sources,
+without counting a provider twice. An explicit aggregate
 `monthly_downloads` also contributes any amount not already attributed to a
 source. GitHub downloads are excluded from registry adoption. If neither a
 registry source nor a positive dependent count is known, adoption falls back to
 `0.5·L(github_release_monthly)`. A known registry zero does not use this fallback.
-Total commits and Greasy Fork fan scores no longer affect rank.
 
 GitHub monthly downloads sum asset downloads for non-draft releases published
 within the last six calendar months (including prereleases), divided by the

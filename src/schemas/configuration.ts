@@ -16,8 +16,6 @@ export const configurationSchema = z.strictObject({
   projectrank_community_cap: nonNegativeNumberSchema.default(2),
   min_stars: nonNegativeNumberSchema.default(100),
   require_license: z.boolean().default(true),
-  require_repo: z.boolean().default(false),
-  require_homepage: z.boolean().default(true),
   use_homepage: z.boolean().default(false),
   hide_archived: z.boolean().default(false),
   output_file: nonEmptyStringSchema.default('README.md'),
@@ -37,13 +35,6 @@ export const configurationSchema = z.strictObject({
   hide_project_license: z.boolean().default(false),
   show_labels_in_legend: z.boolean().default(true),
   hide_license_risk: z.boolean().default(false),
-  extension_script: z
-    .null({
-      error:
-        'extension_script is removed; migrate Python extensions into this TypeScript action'
-    })
-    .default(null),
-  output_generator: z.literal('markdown-list').default('markdown-list'),
   allowed_licenses: z
     .array(nonEmptyStringSchema)
     .default(() => [...defaultAllowedLicenses])
@@ -52,8 +43,7 @@ export const configurationSchema = z.strictObject({
 export const categorySchema = z.strictObject({
   category: nonEmptyStringSchema,
   title: nonEmptyStringSchema,
-  subtitle: nonEmptyStringSchema.optional(),
-  ignore: z.boolean().optional()
+  subtitle: nonEmptyStringSchema.optional()
 })
 
 export const labelSchema = z.strictObject({
@@ -61,6 +51,5 @@ export const labelSchema = z.strictObject({
   name: nonEmptyStringSchema.optional(),
   image: nonEmptyStringSchema.optional(),
   description: nonEmptyStringSchema.optional(),
-  ignore: z.boolean().optional(),
   url: nonEmptyStringSchema.optional()
 })

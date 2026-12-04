@@ -37,6 +37,16 @@ export function historyField<S extends z.ZodType>(
 export const nonEmptyStringSchema = z
   .string()
   .refine((value) => !!value.trim(), 'Must be a non-empty string')
+export const githubIdSchema = nonEmptyStringSchema.refine((id) => {
+  const [owner, repo] = id.split('/')
+  return (
+    /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?\/[a-zA-Z0-9_.-]+$/.test(id) &&
+    owner.length <= 39 &&
+    !owner.includes('--') &&
+    repo !== '.' &&
+    repo !== '..'
+  )
+}, 'Must be GitHub owner/repo, not a URL')
 export const nonNegativeNumberSchema = z.number().nonnegative()
 export const yamlDateSchema = nonEmptyStringSchema.refine((value) => {
   const day =

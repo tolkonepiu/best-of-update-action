@@ -6,7 +6,6 @@ import {
   licensePresentation,
   normalizeLicense
 } from '../src/licenses.ts'
-import { licenseInfoSchema } from '../src/schemas/project.ts'
 import { html } from '../src/escape.ts'
 import type { Project } from '../src/model.ts'
 
@@ -39,34 +38,6 @@ test('normalize SPDX without silently changing version ambiguity', () => {
   })
   assert.equal(normalizeLicense('MIT AND garbage').status, 'unknown')
   assert.equal(normalizeLicense('LicenseRef-component').status, 'spdx')
-})
-
-test('license state schemas reject impossible combinations', () => {
-  for (const info of [
-    { status: 'spdx', raw: 'MIT' },
-    { status: 'spdx', expression: 'MIT' },
-    { status: 'custom', raw: 'custom' },
-    { status: 'unknown', url: 'https://example.com/license' },
-    { status: 'none', expression: 'MIT' },
-    {
-      status: 'custom',
-      raw: 'custom',
-      url: 'https://example.com/license',
-      expression: 'MIT'
-    }
-  ])
-    assert.equal(licenseInfoSchema.safeParse(info).success, false)
-  for (const value of [
-    'MIT',
-    'NOASSERTION',
-    undefined,
-    'https://example.com/license'
-  ]) {
-    assert.equal(
-      licenseInfoSchema.safeParse(normalizeLicense(value)).success,
-      true
-    )
-  }
 })
 
 test('vague license families remain unknown without inferred versions or rights', () => {
@@ -104,6 +75,7 @@ test('vague license families remain unknown without inferred versions or rights'
     )
     const rendered = licensePresentation({
       name: 'unclear',
+      github_id: 'example/unclear',
       license: raw,
       license_url: url
     })
@@ -144,6 +116,7 @@ test('AND requires all terms, OR either, WITH explicit exception approval', () =
 test('link the entire SPDX expression only to component evidence', () => {
   const rendered = renderLicense({
     name: 'components',
+    github_id: 'example/components',
     license: 'MIT AND Apache-2.0',
     license_url: 'https://example.com/LICENSE',
     license_scope: 'root component only',
@@ -162,10 +135,14 @@ test('link the entire SPDX expression only to component evidence', () => {
       'GPL-2.0-only WITH Classpath-exception-2.0'
     ]
   ]) {
-    assert.equal(renderLicense({ name: 'plain', license }), label)
+    assert.equal(
+      renderLicense({ github_id: 'example/plain', name: 'plain', license }),
+      label
+    )
     assert.equal(
       renderLicense({
         name: 'linked',
+        github_id: 'example/linked',
         license,
         license_url: 'https://example.com/COPYING'
       }),
@@ -179,18 +156,27 @@ test('compact labels keep absent, unknown and custom licenses distinct', () => {
   assert.equal(normalizeLicense('NOASSERTION').status, 'unknown')
   const unclear = renderLicense({
     name: 'demo',
+    github_id: 'example/demo',
     license: 'NOASSERTION',
     license_url: 'https://example.com/license'
   })
   assert.equal(unclear, '[Unknown](<https://example.com/license>)')
-  assert.equal(renderLicense({ name: 'demo' }), 'Unlicensed')
   assert.equal(
-    renderLicense({ name: 'demo', license: 'https://example.com/custom' }),
+    renderLicense({ github_id: 'example/demo', name: 'demo' }),
+    'Unlicensed'
+  )
+  assert.equal(
+    renderLicense({
+      github_id: 'example/demo',
+      name: 'demo',
+      license: 'https://example.com/custom'
+    }),
     '[Custom](<https://example.com/custom>)'
   )
   assert.equal(
     renderLicense({
       name: 'demo',
+      github_id: 'example/demo',
       license: 'https://example.com/custom',
       license_url: 'https://example.com/COPYING'
     }),
@@ -199,6 +185,7 @@ test('compact labels keep absent, unknown and custom licenses distinct', () => {
   assert.equal(
     renderLicense({
       name: 'demo',
+      github_id: 'example/demo',
       license_url: 'https://example.com/COPYING'
     }),
     '[Unlicensed](<https://example.com/COPYING>)'
@@ -206,6 +193,7 @@ test('compact labels keep absent, unknown and custom licenses distinct', () => {
   assert.doesNotMatch(
     renderLicense({
       name: 'demo',
+      github_id: 'example/demo',
       license: 'NOASSERTION',
       license_url: 'javascript:alert(1)',
       license_note: '<script>bad</script>'
@@ -252,10 +240,20 @@ test('HTTP license URLs use the same safety rules regardless of host', () => {
     assert.equal(normalizeLicense(url).url, normalized)
     assert.equal(normalizeLicense('MIT', url).url, normalized)
     for (const project of [
-      { name: 'custom', license: url },
-      { name: 'known', license: 'MIT', license_url: url },
-      { name: 'unknown', license: 'NOASSERTION', license_url: url },
-      { name: 'absent', license_url: url }
+      { github_id: 'example/custom', name: 'custom', license: url },
+      {
+        github_id: 'example/known',
+        name: 'known',
+        license: 'MIT',
+        license_url: url
+      },
+      {
+        github_id: 'example/unknown',
+        name: 'unknown',
+        license: 'NOASSERTION',
+        license_url: url
+      },
+      { github_id: 'example/absent', name: 'absent', license_url: url }
     ])
       assert.ok(renderLicense(project).includes(`](<${normalized}>)`))
   }
@@ -271,9 +269,21 @@ test('HTTP license URLs use the same safety rules regardless of host', () => {
     assert.equal(normalizeLicense(url).url, undefined)
     assert.equal(normalizeLicense('MIT', url).url, undefined)
     assert.equal(
-      renderLicense({ name: 'unsafe', license: 'MIT', license_url: url }),
+      renderLicense({
+        github_id: 'example/unsafe',
+        name: 'unsafe',
+        license: 'MIT',
+        license_url: url
+      }),
       'MIT'
     )
-    assert.equal(renderLicense({ name: 'unsafe', license: url }), 'Unknown')
+    assert.equal(
+      renderLicense({
+        github_id: 'example/unsafe',
+        name: 'unsafe',
+        license: url
+      }),
+      'Unknown'
+    )
   }
 })
