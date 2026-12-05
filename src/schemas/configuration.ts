@@ -22,7 +22,6 @@ export const configurationSchema = z.strictObject({
   projects_history_folder: nonEmptyStringSchema.nullable().default('history'),
   markdown_header_file: nonEmptyStringSchema.optional(),
   markdown_footer_file: nonEmptyStringSchema.optional(),
-  generate_install_hints: z.boolean().default(true),
   generate_toc: z.boolean().default(true),
   category_heading: z.enum(['simple', 'robust']).default('simple'),
   generate_legend: z.boolean().default(true),

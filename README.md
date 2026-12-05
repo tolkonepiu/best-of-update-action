@@ -142,7 +142,7 @@ Unknown configuration keys and invalid values are errors. See
 | `output_file`, `projects_history_folder` | `README.md`, `history`; null disables history |
 | `sort_by`, `max_trending_projects` | `projectrank` (or `star_count`), 5 |
 | `max_description_length`, `ascii_description` | 55, true |
-| `generate_install_hints`, `generate_toc`, `generate_legend` | true |
+| `generate_toc`, `generate_legend` | true |
 | `category_heading`, `hide_empty_categories` | `simple` (or `robust`), false |
 | `hide_project_license`, `hide_license_risk` | false |
 | `show_labels_in_legend` | true |

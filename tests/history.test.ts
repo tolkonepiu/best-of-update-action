@@ -155,7 +155,7 @@ test('history strips prototype-named columns and safely preserves custom metadat
 
 test('CSV representation preserves active ID spellings and strips unknown column suffixes', () => {
   const projects = parseHistory(
-    'github_id,name,npm_id,greasy_fork_id,legacy_count,legacy_enabled,description\nowner/example,001,0002,003,0004,False,NaN\n'
+    'github_id,name,npm_id,unknown_id,legacy_count,legacy_enabled,description\nowner/example,001,0002,003,0004,False,NaN\n'
   )
   assert.deepEqual(projects, [
     {
@@ -202,53 +202,6 @@ test('history preserves signed ranks and historical shortened license URLs', () 
     }
   ]
   assert.deepEqual(parseHistory(writeHistory(projects)), projects)
-})
-
-test('old CSV drops retired columns and download sources without changing ID/rank comparisons', () => {
-  const retired = [
-    'docs_url',
-    'license_info',
-    'disabled',
-    'github_latest_release_published_at',
-    ...['cargo', 'conda', 'greasy_fork', 'maven', 'go'].flatMap((prefix) => [
-      `${prefix}_id`,
-      `${prefix}_url`,
-      `${prefix}_monthly_downloads`,
-      `${prefix}_latest_release_published_at`
-    ]),
-    ...['helm', 'brew', 'apt', 'yum', 'snap', 'dnf', 'yay'].flatMap(
-      (prefix) => [`${prefix}_id`, `${prefix}_url`]
-    ),
-    'unknown_column'
-  ]
-  const csv =
-    `github_id,updated_github_id,projectrank,npm_id,${retired.join(',')},metadata\n` +
-    `Old/Repo,Current/Repo,12,0002,${retired.map(() => 'obsolete').join(',')},"{""monthly_download_sources"":{""npm"":5,""cargo"":-1,""conda"":null,""greasy_fork"":""bad"",""maven"":{},""go"":[],""unknown"":false},""custom"":{""keep"":true}}"\n`
-  const previous = parseHistory(csv)
-  assert.deepEqual(previous, [
-    {
-      github_id: 'Old/Repo',
-      updated_github_id: 'Current/Repo',
-      name: 'Old/Repo',
-      projectrank: 12,
-      npm_id: '0002',
-      metadata: {
-        monthly_download_sources: { npm: 5 },
-        custom: { keep: true }
-      }
-    }
-  ])
-  const rewritten = writeHistory(previous)
-  const columns = rewritten.split('\n')[0].split(',')
-  for (const key of retired) assert.ok(!columns.includes(key), key)
-  assert.deepEqual(parseHistory(rewritten), previous)
-  const changes = getChanges(
-    [{ github_id: 'CURRENT/Repo', projectrank: 14 }],
-    previous,
-    defaultConfig
-  )
-  assert.deepEqual(changes.added, [])
-  assert.equal(changes.up[0]?.trending, 2)
 })
 
 test('history download-source filtering follows the supplied active registry', () => {

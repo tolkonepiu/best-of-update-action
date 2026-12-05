@@ -85,12 +85,7 @@ export const githubDefinition: ProviderDefinition<
         { kind: 'date', value: p.last_commit_pushed_at }
       ]
     }),
-    href: githubHref,
-    install: (id) => {
-      const href = githubHref(id)
-      return href ? `git clone ${href}` : undefined
-    },
-    installLeadingNewline: true
+    href: githubHref
   }
 }
 

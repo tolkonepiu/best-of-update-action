@@ -51,8 +51,7 @@ export const pypiDefinition: ProviderDefinition<
       ]
     }),
     href: (id) =>
-      packageUrl(id, (encoded) => `https://pypi.org/project/${encoded}/`),
-    install: (id) => `pip install ${id}`
+      packageUrl(id, (encoded) => `https://pypi.org/project/${encoded}/`)
   }
 }
 

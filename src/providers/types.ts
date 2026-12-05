@@ -27,8 +27,6 @@ export interface ProviderPresentation<P extends Project = Project> {
   showWhen: 'id' | 'url'
   select(project: P): PresentationValues
   href(rawId: string): string | undefined
-  install?(rawId: string): string | undefined
-  installLeadingNewline?: boolean
 }
 
 export interface ProviderDefinition<
