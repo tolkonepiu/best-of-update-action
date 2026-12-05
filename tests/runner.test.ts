@@ -44,7 +44,7 @@ projects:
     show: true
 `
 
-for (const mode of ['discovered', 'explicit', 'missing'] as const) {
+for (const mode of ['discovered', 'missing'] as const) {
   test(`default providers persist only verified root package IDs and metrics: ${mode}`, async (t) => {
     const root = await workspace(t)
     const yaml = `
@@ -54,7 +54,7 @@ configuration:
   require_license: false
 projects:
   - github_id: example/package
-${mode === 'explicit' ? '    npm_id: manual-npm\n    pypi_id: Manual_PyPI\n' : ''}`
+`
     await writeFile(path.join(root, 'projects.yaml'), yaml)
     const urls: string[] = []
     t.mock.method(
@@ -67,9 +67,7 @@ ${mode === 'explicit' ? '    npm_id: manual-npm\n    pypi_id: Manual_PyPI\n' : '
           assert.equal(new Headers(init?.headers).get('authorization'), null)
           if (mode === 'missing') return new Response(null, { status: 404 })
           if (url.hostname === 'registry.npmjs.org')
-            return Response.json({
-              name: mode === 'explicit' ? 'manual-npm' : '@scope/pkg'
-            })
+            return Response.json({ name: '@scope/pkg' })
           if (url.hostname === 'pypi.org')
             return Response.json({ info: { name: 'canonical-pypi' } })
           if (url.hostname === 'api.npmjs.org')
@@ -128,14 +126,8 @@ ${mode === 'explicit' ? '    npm_id: manual-npm\n    pypi_id: Manual_PyPI\n' : '
       assert.equal(row.monthly_downloads, undefined)
       assert.ok(!urls.some((url) => /api\.npmjs|pypistats/.test(url)))
     } else {
-      assert.equal(
-        row.npm_id,
-        mode === 'explicit' ? 'manual-npm' : '@scope/pkg'
-      )
-      assert.equal(
-        row.pypi_id,
-        mode === 'explicit' ? 'Manual_PyPI' : 'canonical-pypi'
-      )
+      assert.equal(row.npm_id, '@scope/pkg')
+      assert.equal(row.pypi_id, 'canonical-pypi')
       assert.equal(row.npm_monthly_downloads, 30)
       assert.equal(row.pypi_monthly_downloads, 20)
       assert.equal(row.monthly_downloads, 50)
@@ -162,13 +154,41 @@ ${mode === 'explicit' ? '    npm_id: manual-npm\n    pypi_id: Manual_PyPI\n' : '
           .length,
         1
       )
-      if (mode === 'explicit')
-        assert.ok(
-          !urls.some(
-            (url) => url.includes('pypi.org/pypi/') || url.includes('%40scope')
-          )
-        )
     }
+  })
+}
+
+for (const field of ['npm_id', 'pypi_id']) {
+  test(`manual ${field} fails before HTTP and leaves published outputs unchanged`, async (t) => {
+    const root = await workspace(t)
+    const yaml = fixture.replace(
+      'github_id: example/visible',
+      `github_id: example/visible\n    ${field}: package`
+    )
+    await writeFile(path.join(root, 'projects.yaml'), yaml)
+    await writeFile(path.join(root, 'README.md'), 'Published README\n')
+    await writeFile(path.join(root, 'latest-changes.md'), 'Published changes\n')
+    t.mock.method(globalThis, 'fetch', async () =>
+      assert.fail('Unexpected HTTP request')
+    )
+    await assert.rejects(
+      run({ workspace: root, now, token: 'private-token' }),
+      new RegExp(`Unrecognized key.*${field}`)
+    )
+    assert.equal(await readFile(path.join(root, 'projects.yaml'), 'utf8'), yaml)
+    assert.equal(
+      await readFile(path.join(root, 'README.md'), 'utf8'),
+      'Published README\n'
+    )
+    assert.equal(
+      await readFile(path.join(root, 'latest-changes.md'), 'utf8'),
+      'Published changes\n'
+    )
+    assert.deepEqual((await readdir(root)).sort(), [
+      'README.md',
+      'latest-changes.md',
+      'projects.yaml'
+    ])
   })
 }
 
@@ -367,7 +387,6 @@ for (const [status, withHistory] of [
         `
   - name: unavailable
     github_id: example/unavailable
-    npm_id: unavailable-package
     description: Manual description
     projectrank: 99
     show: true
@@ -400,7 +419,12 @@ for (const [status, withHistory] of [
             : project
         calls.push('github')
         return available
-          ? { ...project, star_count: 123, commit_count: 45 }
+          ? {
+              ...project,
+              star_count: 123,
+              commit_count: 45,
+              npm_id: 'unavailable-package'
+            }
           : {
               ...project,
               metadata: {
@@ -428,7 +452,7 @@ for (const [status, withHistory] of [
       }
     ]
     const result = await run({ workspace: root, now, providers })
-    assert.deepEqual(calls, ['github', 'npm'])
+    assert.deepEqual(calls, ['github'])
     assert.equal(result.project_count, 1)
     for (const file of [
       result.output_file,
@@ -466,8 +490,9 @@ for (const [status, withHistory] of [
     assert.equal(row.projectrank_placing, undefined)
     assert.equal(row.star_count, undefined)
     assert.equal(row.commit_count, undefined)
-    assert.equal(row.monthly_downloads, 23)
-    assert.equal(row.npm_monthly_downloads, 23)
+    assert.equal(row.npm_id, undefined)
+    assert.equal(row.monthly_downloads, undefined)
+    assert.equal(row.npm_monthly_downloads, undefined)
     assert.equal(row.show, false)
 
     available = true
@@ -483,6 +508,8 @@ for (const [status, withHistory] of [
     assert.equal(fresh.star_count, 123)
     assert.equal(fresh.commit_count, 45)
     assert.equal(fresh.monthly_downloads, 23)
+    assert.equal(fresh.npm_id, 'unavailable-package')
+    assert.deepEqual(calls, ['github', 'github', 'npm'])
     assert.equal(fresh.show, true)
     assert.equal(fresh.trending, undefined)
     assert.ok(
@@ -926,7 +953,6 @@ configuration:
 projects:
   - name: composed
     github_id: example/composed
-    npm_id: example-package
 `
   )
   const calls: string[] = []
@@ -950,7 +976,11 @@ projects:
           sharedHttp = context.http
           sharedGithub = context.github
           calls.push('github')
-          return { ...project, homepage: 'https://github.com/example/composed' }
+          return {
+            ...project,
+            npm_id: 'example-package',
+            homepage: 'https://github.com/example/composed'
+          }
         }
       },
       {
@@ -1038,13 +1068,6 @@ test('a fatal provider error stops workers from starting more projects', async (
 
 test('a recovered registry 429 publishes fresh metrics, not values from history', async (t) => {
   const root = await workspace(t)
-  await writeFile(
-    path.join(root, 'projects.yaml'),
-    fixture.replaceAll(
-      /    github_id: example\/([^\n]+)/g,
-      '    github_id: example/$1\n    npm_id: $1'
-    )
-  )
   await mkdir(path.join(root, 'history'))
   await writeFile(
     path.join(root, 'history/2026-12-02_projects.csv'),
@@ -1068,6 +1091,7 @@ test('a recovered registry 429 publishes fresh metrics, not values from history'
     workspace: root,
     now,
     providers: [
+      provider(async (project) => ({ ...project, npm_id: project.name })),
       {
         ...npmDefinition,
         enrich: async (project) => {
@@ -1094,13 +1118,6 @@ test('a recovered registry 429 publishes fresh metrics, not values from history'
 
 test('an exhausted registry 429 preserves outputs and names the project and provider', async (t) => {
   const root = await workspace(t)
-  await writeFile(
-    path.join(root, 'projects.yaml'),
-    fixture.replaceAll(
-      /    github_id: example\/([^\n]+)/g,
-      '    github_id: example/$1\n    npm_id: $1'
-    )
-  )
   await writeFile(path.join(root, 'README.md'), 'Published README\n')
   await writeFile(path.join(root, 'latest-changes.md'), 'Published changes\n')
   const http = new HttpClient({
@@ -1115,6 +1132,7 @@ test('an exhausted registry 429 preserves outputs and names the project and prov
       workspace: root,
       now,
       providers: [
+        provider(async (project) => ({ ...project, npm_id: project.name })),
         {
           ...npmDefinition,
           enrich: async (project) => {

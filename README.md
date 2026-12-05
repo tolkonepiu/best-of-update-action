@@ -107,7 +107,6 @@ projects:
     category: tools
     labels: [typescript]
     description: A useful project
-    npm_id: '@scope/package'
     # Optional annotations about the repository's license:
     license_scope: root package only
     license_note: Bundled components may have separate terms
@@ -245,12 +244,13 @@ within the last six calendar months (including prereleases), divided by the
 months since the oldest qualifying release, clamped to 1–6 months. Releases
 without assets do not establish a measured zero; no assets in the window means
 unknown. `github_release_downloads` remains the lifetime total for display.
-Missing `npm_id` and `pypi_id` values are discovered from root `package.json`
+Package IDs are discovered automatically from root `package.json`
 (`name`, unless `private: true`) and `pyproject.toml` (`project.name`, falling
-back to `tool.poetry.name`). Explicit IDs override discovery. Only names
-verified against npm or PyPI are used for statistics and saved to CSV; source
-YAML is unchanged. Discovery is root-only: nested/monorepo packages and
-`setup.py` are not scanned or executed.
+back to `tool.poetry.name`). Only names verified against npm or PyPI are used
+for statistics and saved to CSV; source YAML is unchanged. Discovery is
+root-only: nested/monorepo packages and `setup.py` are not scanned or executed.
+Since v4, remove `npm_id` and `pypi_id` from project YAML, including nested
+entries: these keys are rejected. Existing CSV history retains package IDs.
 Registry requests are serialized per origin, including retries. PyPI Stats
 attempts are spaced at least 1.1 seconds apart; retries honor applicable server
 cooldowns with exponential backoff. Exhausted retries or cooldowns beyond one

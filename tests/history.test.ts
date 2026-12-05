@@ -5,6 +5,22 @@ import { getChanges, parseHistory, writeHistory } from '../src/history.ts'
 import type { Project } from '../src/model.ts'
 import { providerDefinitions } from '../src/providers/index.ts'
 
+test('package IDs and metrics remain compatible with CSV history', () => {
+  const rows: Project[] = [
+    {
+      github_id: 'owner/repo',
+      name: 'Package',
+      npm_id: '@scope/pkg',
+      pypi_id: 'Foo__BAR',
+      npm_monthly_downloads: 15,
+      pypi_monthly_downloads: 20,
+      monthly_downloads: 35,
+      metadata: { monthly_download_sources: { npm: 15, pypi: 20 } }
+    }
+  ]
+  assert.deepEqual(parseHistory(writeHistory(rows)), rows)
+})
+
 test('legacy pandas CSV unnamed index, Python booleans, empty counts', () => {
   const projects = parseHistory(
     ",github_id,name,projectrank,show,star_count,labels\n0,owner/sample,Sample,10,True,,\"['one', 'two']\"\n1,owner/hidden,Hidden,0,False,0,[]\n"

@@ -183,6 +183,14 @@ export function createProjectSchemas<const D extends ProviderDefinitions>(
 } {
   const shape = projectFields(yamlDateSchema, registry)
   const fields = z.object(shape) as z.ZodObject<ProjectShape<D>>
+  const inputShape = Object.fromEntries(
+    Object.entries(shape).filter(
+      ([field]) =>
+        !['npm_id', 'pypi_id', 'homepage', 'license', 'license_url'].includes(
+          field
+        )
+    )
+  )
   const optionalText = z.preprocess(
     (value) =>
       value === null || (typeof value === 'string' && !value.trim())
@@ -191,18 +199,12 @@ export function createProjectSchemas<const D extends ProviderDefinitions>(
     nonEmptyStringSchema.optional()
   )
   const project = (
-    z
-      .strictObject({
-        ...shape,
-        name: optionalText,
-        description: optionalText,
-        projects: z.lazy(() => projects).optional()
-      })
-      .omit({
-        homepage: true,
-        license: true,
-        license_url: true
-      }) as unknown as z.ZodType<ProjectFor<D>>
+    z.strictObject({
+      ...inputShape,
+      name: optionalText,
+      description: optionalText,
+      projects: z.lazy(() => projects).optional()
+    }) as unknown as z.ZodType<ProjectFor<D>>
   ).transform((item) => ({
     ...item,
     name: item.name ?? item.github_id
