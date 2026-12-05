@@ -51,8 +51,7 @@ export const npmDefinition: ProviderDefinition<
       ]
     }),
     href: (id) =>
-      packageUrl(id, (encoded) => `https://www.npmjs.com/package/${encoded}`),
-    install: (id) => `npm install ${id}`
+      packageUrl(id, (encoded) => `https://www.npmjs.com/package/${encoded}`)
   }
 }
 

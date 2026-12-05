@@ -47,8 +47,7 @@ export const dockerhubDefinition: ProviderDefinition<
       ]
     }),
     href: (id) =>
-      packageUrl(id, (encoded) => `https://hub.docker.com/r/${encoded}`),
-    install: (id) => `docker pull ${id}`
+      packageUrl(id, (encoded) => `https://hub.docker.com/r/${encoded}`)
   }
 }
 

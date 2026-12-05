@@ -65,7 +65,7 @@ test('empty display names use the GitHub ID in the list and changes', () => {
   }
 })
 
-test('list options: categories, TOC, legend, labels, status, description, install, trusted templates', () => {
+test('list options: categories, TOC, legend, labels, status, description, trusted templates', () => {
   const doc = document()
   doc.configuration.category_heading = 'robust'
   doc.configuration.max_description_length = 20
@@ -102,7 +102,6 @@ test('list options: categories, TOC, legend, labels, status, description, instal
   assert.match(output, /Safe tools/)
   assert.match(output, /🥇20 ·  ⭐ 12 · 🐣/)
   assert.match(output, /A useful café with a very long description/)
-  assert.match(output, /npm install tool/)
   assert.ok(output.includes('MIT OR Apache-2.0'))
   assert.ok(!output.includes('spdx.org/licenses/'))
   assert.ok(output.endsWith('Footer 1'))
@@ -110,7 +109,6 @@ test('list options: categories, TOC, legend, labels, status, description, instal
     ...doc.configuration,
     generate_toc: false,
     generate_legend: false,
-    generate_install_hints: false,
     hide_project_license: true,
     hide_empty_categories: true,
     category_heading: 'simple',
@@ -131,14 +129,7 @@ test('list options: categories, TOC, legend, labels, status, description, instal
     { now }
   )
   assert.match(simple, /## Tools/)
-  for (const absent of [
-    'Contents',
-    'Explanation',
-    'npm install',
-    'spdx.org',
-    'Empty',
-    'é'
-  ])
+  for (const absent of ['Contents', 'Explanation', 'spdx.org', 'Empty', 'é'])
     assert.ok(!simple.includes(absent), absent)
 })
 
@@ -446,7 +437,6 @@ test('legacy hidden and grouped README fixture and visible-only changes', () => 
     ...doc.configuration,
     generate_legend: false,
     hide_empty_categories: true,
-    generate_install_hints: false,
     max_description_length: 1000
   }
   const project = (name: string, extra: Partial<Project> = {}): Project => ({
@@ -680,9 +670,8 @@ test('license HTML uses plaintext expression and suffix, never Markdown parsebac
   assert.doesNotMatch(output, /\\\[|\\\*|&amp;lt;|<img src=x>/)
 })
 
-test('registry presentation preserves provider links, metrics and install commands', () => {
+test('registry presentation preserves provider links and metrics without command blocks', () => {
   const doc = document()
-  doc.configuration.generate_install_hints = true
   const output = renderList(
     doc,
     [
@@ -703,17 +692,17 @@ test('registry presentation preserves provider links, metrics and install comman
     { now }
   )
   for (const expected of [
+    '[GitHub](https://github.com/example/packages)',
     '[PyPi](https://pypi.org/project/pkg/) (📥 1.2K / month · 📦 7)',
     '[npm](https://www.npmjs.com/package/%40scope/pkg) (📥 3.4K / month)',
-    '[Docker Hub](https://hub.docker.com/r/owner/pkg) (📥 4.5K · ⭐ 6)',
-    'docker pull owner/pkg'
+    '[Docker Hub](https://hub.docker.com/r/owner/pkg) (📥 4.5K · ⭐ 6)'
   ])
     assert.ok(output.includes(expected), expected)
+  assert.ok(!output.includes('```'))
 })
 
 test('injected provider definition is rendered without provider-specific code', () => {
   const doc = document()
-  doc.configuration.generate_install_hints = true
   const registry = [
     ...providerDefinitions,
     {
@@ -731,8 +720,7 @@ test('injected provider definition is rendered without provider-specific code', 
           metrics: [{ kind: 'number' as const, icon: '📥', value: 1200 }]
         }),
         href: (id: string) =>
-          `https://example.org/packages/${encodeURIComponent(id)}`,
-        install: (id: string) => `demo install ${id}`
+          `https://example.org/packages/${encodeURIComponent(id)}`
       }
     }
   ]
@@ -748,7 +736,6 @@ test('injected provider definition is rendered without provider-specific code', 
       '[Demo](https://example.org/packages/demo-package) (📥 1.2K)'
     )
   )
-  assert.ok(output.includes('demo install demo-package'))
   assert.ok(output.indexOf('[GitHub]') < output.indexOf('[Demo]'))
   const noGithub = renderList(doc, [project], {
     now,
@@ -770,12 +757,6 @@ test('injected provider definition is rendered without provider-specific code', 
       '<a href="https://example.org/packages/demo-package">Example</a>'
     )
   )
-  const unsafe = renderList(
-    doc,
-    [{ ...project, metadata: { demo_id: 'demo;evil' } }],
-    { now, registry }
-  )
-  assert.ok(!unsafe.includes('demo install demo;evil'))
 })
 
 test('provider metric data is escaped without changing literal parentheses', () => {
@@ -842,7 +823,6 @@ test('changes render compact rows with license and links in all sections', () =>
     result.match(/github.com\/owner\/repo\/blob\/main\/LICENSE/g)?.length,
     3
   )
-  assert.ok(!result.includes('npm install tool'))
   assert.ok(!result.includes('<details>'))
 })
 
@@ -886,7 +866,6 @@ test('matches original prepared GitHub and registry fixture with safe URL substi
     ...doc.configuration,
     generate_legend: false,
     hide_empty_categories: true,
-    generate_install_hints: false,
     max_description_length: 1000
   }
   const project: Project = {
@@ -1021,7 +1000,7 @@ test('ASCII description processing strips unicode before final punctuation', () 
   assert.ok(!output.includes('Hello .'))
 })
 
-test('legacy resource and provider install oracle with robust category heading', () => {
+test('legacy resource and provider links oracle with robust category heading', () => {
   const doc = document()
   doc.configuration.use_homepage = true
   doc.categories = [{ category: 'Tools_ID', title: 'Tools' }]
@@ -1029,7 +1008,6 @@ test('legacy resource and provider install oracle with robust category heading',
     ...doc.configuration,
     generate_toc: false,
     generate_legend: false,
-    generate_install_hints: true,
     hide_project_license: true,
     category_heading: 'robust',
     max_description_length: 1000
@@ -1077,23 +1055,10 @@ test('legacy resource and provider install oracle with robust category heading',
   assert.ok(
     output.includes(`<details><summary><b><a href="https://example.org/">Tool</a></b> - Example.</summary>
 
-- [GitHub](https://github.com/owner/repo):
-
-\t\`\`\`
-\tgit clone https://github.com/owner/repo
-\t\`\`\`
-- [PyPi](https://pypi.org/project/tool/):
-\t\`\`\`
-\tpip install tool
-\t\`\`\`
-- [npm](https://www.npmjs.com/package/tool):
-\t\`\`\`
-\tnpm install tool
-\t\`\`\`
-- [Docker Hub](https://hub.docker.com/r/owner/tool):
-\t\`\`\`
-\tdocker pull owner/tool
-\t\`\`\`
+- [GitHub](https://github.com/owner/repo)
+- [PyPi](https://pypi.org/project/tool/)
+- [npm](https://www.npmjs.com/package/tool)
+- [Docker Hub](https://hub.docker.com/r/owner/tool)
 </details>`)
   )
   assert.ok(
@@ -1117,7 +1082,6 @@ test('legacy resource and provider install oracle with robust category heading',
     { now }
   )
   assert.ok(!unsafe.includes("onclick='"))
-  assert.ok(!unsafe.includes('npm install tool;evil'))
 })
 
 test('legacy dynamic description width does not count labels as a license', () => {

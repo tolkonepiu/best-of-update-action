@@ -202,16 +202,7 @@ function row(
       const safeHref = href?.replace(/[()]/g, (char) =>
         encodeURIComponent(char)
       )
-      result += `- ${safeHref ? `[${text(presentation.label)}](${safeHref})` : text(presentation.label)}${details.length ? ` (${details.join(' · ')})` : ''}${config.generate_install_hints ? ':' : ''}\n`
-      if (
-        config.generate_install_hints &&
-        id &&
-        /^[a-zA-Z0-9@][a-zA-Z0-9_@./:+-]*$/.test(id)
-      ) {
-        const command = presentation.install?.(id)
-        if (command)
-          result += `${presentation.installLeadingNewline ? '\n' : ''}\t\`\`\`\n\t${command}\n\t\`\`\`\n`
-      }
+      result += `- ${safeHref ? `[${text(presentation.label)}](${safeHref})` : text(presentation.label)}${details.length ? ` (${details.join(' · ')})` : ''}\n`
     }
     if (!hasDetails) result += '- _No project information available._\n'
   }

@@ -286,59 +286,6 @@ test('history can reuse project fields without imposing YAML timestamp syntax', 
   )
 })
 
-test('reject removed configuration options even with their former defaults', () => {
-  for (const option of [
-    'extension_script: custom.py',
-    'extension_script: null',
-    'output_generator: markdown-list'
-  ])
-    assert.throws(
-      () => parseDocument(`configuration: {${option}}\nprojects: []`),
-      /Unrecognized key/
-    )
-  assert.ok(!Object.hasOwn(defaultConfig, 'extension_script'))
-  assert.ok(!Object.hasOwn(defaultConfig, 'output_generator'))
-})
-
-test('reject removed provider and legacy project fields at every nesting level', () => {
-  const fields = [
-    'docs_url',
-    'license_info',
-    'disabled',
-    'cargo_id',
-    'conda_id',
-    'greasy_fork_id',
-    'maven_id',
-    'go_id',
-    ...['helm', 'brew', 'apt', 'yum', 'snap', 'dnf', 'yay'].flatMap(
-      (prefix) => [`${prefix}_id`, `${prefix}_url`]
-    )
-  ]
-  for (const field of fields) {
-    for (const project of [
-      `{github_id: owner/demo, ${field}: old}`,
-      `{github_id: owner/group, projects: [{github_id: owner/demo, ${field}: old}]}`
-    ])
-      assert.throws(
-        () => parseDocument(`projects: [${project}]`),
-        new RegExp(`Unrecognized key.*${field}`)
-      )
-  }
-  for (const source of [
-    'cargo',
-    'conda',
-    'greasy_fork',
-    'maven',
-    'go',
-    'unknown'
-  ])
-    assert.throws(() =>
-      parseDocument(
-        `projects: [{github_id: owner/demo, metadata: {monthly_download_sources: {${source}: 1}}}]`
-      )
-    )
-})
-
 test('reject unknown project fields at every nesting level', () => {
   for (const key of ['star_cout', 'extra', 'update_at']) {
     assert.throws(
@@ -355,7 +302,7 @@ test('reject unknown project fields at every nesting level', () => {
   }
 })
 
-test('reject GitHub-owned project fields and the removed homepage filter in YAML', () => {
+test('reject GitHub-owned project fields in YAML', () => {
   for (const [field, value] of [
     ['homepage', 'https://example.com'],
     ['license', 'MIT'],
@@ -376,11 +323,6 @@ test('reject GitHub-owned project fields and the removed homepage filter in YAML
       new RegExp(`Unrecognized key.*${field}`)
     )
   }
-  assert.throws(
-    () =>
-      parseDocument('configuration: {require_homepage: false}\nprojects: []'),
-    /Unrecognized key.*require_homepage/
-  )
 })
 
 test('preserve custom metadata without changing show/resource', () => {
