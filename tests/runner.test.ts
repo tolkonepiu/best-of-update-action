@@ -21,6 +21,7 @@ import { githubDefinition } from '../src/providers/github.ts'
 import { npmDefinition } from '../src/providers/npm.ts'
 import { pypiDefinition } from '../src/providers/pypi.ts'
 import type { RunOptions } from '../src/runner.ts'
+import { calculateProjectScore } from '../src/projects.ts'
 
 const now = new Date('2026-12-03T12:00:00Z')
 const fixture = `
@@ -42,6 +43,134 @@ projects:
     projectrank: 1
     show: true
 `
+
+for (const mode of ['discovered', 'explicit', 'missing'] as const) {
+  test(`default providers persist only verified root package IDs and metrics: ${mode}`, async (t) => {
+    const root = await workspace(t)
+    const yaml = `
+configuration:
+  min_projectrank: 0
+  min_stars: 0
+  require_license: false
+projects:
+  - github_id: example/package
+${mode === 'explicit' ? '    npm_id: manual-npm\n    pypi_id: Manual_PyPI\n' : ''}`
+    await writeFile(path.join(root, 'projects.yaml'), yaml)
+    const urls: string[] = []
+    t.mock.method(
+      globalThis,
+      'fetch',
+      async (input: unknown, init?: RequestInit) => {
+        const url = new URL(String(input))
+        urls.push(url.href)
+        if (url.hostname !== 'api.github.com') {
+          assert.equal(new Headers(init?.headers).get('authorization'), null)
+          if (mode === 'missing') return new Response(null, { status: 404 })
+          if (url.hostname === 'registry.npmjs.org')
+            return Response.json({
+              name: mode === 'explicit' ? 'manual-npm' : '@scope/pkg'
+            })
+          if (url.hostname === 'pypi.org')
+            return Response.json({ info: { name: 'canonical-pypi' } })
+          if (url.hostname === 'api.npmjs.org')
+            return Response.json({ downloads: 30 })
+          if (url.hostname === 'pypistats.org')
+            return Response.json({ data: { last_month: 20 } })
+          assert.fail(`Unexpected request ${url}`)
+        }
+        if (url.pathname === '/graphql')
+          return Response.json({
+            data: {
+              repository: {
+                nameWithOwner: 'example/package',
+                description: 'Package description',
+                homepageUrl: null,
+                createdAt: '2025-01-01T00:00:00Z',
+                pushedAt: null,
+                licenseInfo: null,
+                stargazers: { totalCount: 0 },
+                forks: { totalCount: 0 },
+                watchers: { totalCount: 0 },
+                openIssues: { totalCount: 0 },
+                closedIssues: { totalCount: 0 },
+                pullRequests: { totalCount: 0 },
+                defaultBranchRef: null,
+                releases: { totalCount: 0 },
+                packageJson: {
+                  __typename: 'Blob',
+                  text: '{"name":"@scope/pkg","secret":"raw-manifest"}'
+                },
+                pyprojectToml: {
+                  __typename: 'Blob',
+                  text: '[project]\nname = "Canonical_PyPI"'
+                }
+              }
+            }
+          })
+        if (url.pathname.endsWith('/license'))
+          return Response.json({ html_url: null })
+        if (url.pathname.endsWith('/contributors')) return Response.json([])
+        assert.fail(`Unexpected GitHub request ${url}`)
+      }
+    )
+    const result = await run({ workspace: root, now, token: 'private-token' })
+    const csv = await readFile(path.join(root, result.history_file), 'utf8')
+    const [row] = parseHistory(csv)
+    assert.ok(row)
+    assert.equal(await readFile(path.join(root, 'projects.yaml'), 'utf8'), yaml)
+    assert.doesNotMatch(
+      csv,
+      /raw-manifest|private-token|packageJson|pyprojectToml/
+    )
+    if (mode === 'missing') {
+      assert.equal(row.npm_id, undefined)
+      assert.equal(row.pypi_id, undefined)
+      assert.equal(row.monthly_downloads, undefined)
+      assert.ok(!urls.some((url) => /api\.npmjs|pypistats/.test(url)))
+    } else {
+      assert.equal(
+        row.npm_id,
+        mode === 'explicit' ? 'manual-npm' : '@scope/pkg'
+      )
+      assert.equal(
+        row.pypi_id,
+        mode === 'explicit' ? 'Manual_PyPI' : 'canonical-pypi'
+      )
+      assert.equal(row.npm_monthly_downloads, 30)
+      assert.equal(row.pypi_monthly_downloads, 20)
+      assert.equal(row.monthly_downloads, 50)
+      assert.deepEqual(row.metadata?.monthly_download_sources, {
+        npm: 30,
+        pypi: 20
+      })
+      assert.equal(row.projectrank, Math.round(calculateProjectScore(row, now)))
+      assert.ok(
+        calculateProjectScore(row, now) >
+          calculateProjectScore(
+            {
+              ...row,
+              monthly_downloads: undefined,
+              npm_monthly_downloads: undefined,
+              pypi_monthly_downloads: undefined,
+              metadata: {}
+            },
+            now
+          )
+      )
+      assert.equal(
+        urls.filter((url) => url.startsWith('https://registry.npmjs.org/'))
+          .length,
+        1
+      )
+      if (mode === 'explicit')
+        assert.ok(
+          !urls.some(
+            (url) => url.includes('pypi.org/pypi/') || url.includes('%40scope')
+          )
+        )
+    }
+  })
+}
 
 async function workspace(t: {
   after: (callback: () => Promise<void>) => void

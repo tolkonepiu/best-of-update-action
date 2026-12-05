@@ -30,23 +30,36 @@ export function boundedFetch(deps: Dependencies = {}): typeof fetch {
 }
 
 export function retryWait(response: Response): number | undefined {
+  const waits: number[] = []
   const header = response.headers.get('retry-after')?.trim()
   if (header) {
     const wait = /^\d+(?:\.\d+)?$/.test(header)
       ? Number(header) * 1000
       : Date.parse(header) - Date.now()
-    if (Number.isFinite(wait)) return Math.max(0, wait)
+    if (Number.isFinite(wait)) waits.push(Math.max(0, wait))
   }
-  const reset = Number(response.headers.get('x-ratelimit-reset'))
-  if (response.headers.get('x-ratelimit-remaining') === '0' && reset)
-    return Math.max(0, reset * 1000 - Date.now())
-  return undefined
+  const resetHeader = response.headers.get('x-ratelimit-reset')?.trim()
+  const reset = Number(resetHeader)
+  if (
+    response.headers.get('x-ratelimit-remaining') === '0' &&
+    resetHeader &&
+    Number.isFinite(reset) &&
+    reset >= 0
+  )
+    waits.push(Math.max(0, reset * 1000 - Date.now()))
+  return waits.length ? Math.max(...waits) : undefined
+}
+
+interface OriginState {
+  queue: PQueue
+  minimumIntervalMs: number
+  nextEligibleAt: number
 }
 
 export class HttpClient {
   private readonly dependencies: Dependencies
   private readonly request: typeof fetch
-  private readonly queues = new Map<string, PQueue>()
+  private readonly queues = new Map<string, OriginState>()
   private readonly responses = new Map<string, Promise<unknown>>()
 
   constructor(dependencies: Dependencies = {}) {
@@ -61,12 +74,12 @@ export class HttpClient {
     options: { minimumIntervalMs?: number } = {}
   ): Promise<T | undefined> {
     const { origin, hostname } = new URL(url)
+    const state = this.queue(origin, options.minimumIntervalMs)
     let pending = this.responses.get(url)
     if (!pending) {
-      pending = this.queue(origin, options.minimumIntervalMs).add(
-        () => this.load(url, hostname),
-        { signal: this.dependencies.signal }
-      )
+      pending = state.queue.add(() => this.load(url, hostname, state), {
+        signal: this.dependencies.signal
+      })
       this.responses.set(url, pending)
       pending.catch(() => this.responses.delete(url))
     }
@@ -81,22 +94,39 @@ export class HttpClient {
   }
 
   // One request at a time per origin, so a retry backoff also delays later calls.
-  private queue(origin: string, interval = 0): PQueue {
-    let queue = this.queues.get(origin)
-    if (!queue) {
-      queue = new PQueue(
-        interval > 0
-          ? { concurrency: 1, interval, intervalCap: 1 }
-          : { concurrency: 1 }
-      )
-      this.queues.set(origin, queue)
+  private queue(origin: string, interval = 0): OriginState {
+    let state = this.queues.get(origin)
+    if (!state) {
+      state = {
+        queue: new PQueue({ concurrency: 1 }),
+        minimumIntervalMs: interval,
+        nextEligibleAt: 0
+      }
+      this.queues.set(origin, state)
+    } else if (interval > state.minimumIntervalMs) {
+      if (state.nextEligibleAt > 0)
+        state.nextEligibleAt += interval - state.minimumIntervalMs
+      state.minimumIntervalMs = interval
     }
-    return queue
+    return state
   }
 
-  private async load(url: string, host: string): Promise<unknown> {
+  private async load(
+    url: string,
+    host: string,
+    state: OriginState
+  ): Promise<unknown> {
     const { retries = 2, signal, warn } = this.dependencies
     for (let attempt = 0; ; attempt++) {
+      signal?.throwIfAborted()
+      while (performance.now() < state.nextEligibleAt) {
+        await delay(state.nextEligibleAt - performance.now(), undefined, {
+          signal
+        })
+        signal?.throwIfAborted()
+      }
+      signal?.throwIfAborted()
+      state.nextEligibleAt = performance.now() + state.minimumIntervalMs
       let response: Response
       try {
         response = await this.request(url, {
@@ -120,7 +150,7 @@ export class HttpClient {
           )
         }
       }
-      const wait = retryWait(response) ?? 1000 * 2 ** attempt
+      const wait = Math.max(retryWait(response) ?? 0, 1000 * 2 ** attempt)
       if (
         (response.status !== 429 && response.status < 500) ||
         attempt >= retries ||

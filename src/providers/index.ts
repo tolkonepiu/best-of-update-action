@@ -20,10 +20,11 @@ export function createProviderContext(
 ): ProviderContext {
   signal ??= deps.signal
   deps = { ...deps, signal }
+  const http = new HttpClient(deps)
   return {
     now,
-    http: new HttpClient(deps),
-    github: new GitHubProvider(token, deps),
+    http,
+    github: new GitHubProvider(token, deps, undefined, http),
     signal
   }
 }

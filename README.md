@@ -245,8 +245,16 @@ within the last six calendar months (including prereleases), divided by the
 months since the oldest qualifying release, clamped to 1–6 months. Releases
 without assets do not establish a measured zero; no assets in the window means
 unknown. `github_release_downloads` remains the lifetime total for display.
-Repositories with root `package.json` or `pyproject.toml` files emit warnings
-when the corresponding `npm_id` or `pypi_id` is missing.
+Missing `npm_id` and `pypi_id` values are discovered from root `package.json`
+(`name`, unless `private: true`) and `pyproject.toml` (`project.name`, falling
+back to `tool.poetry.name`). Explicit IDs override discovery. Only names
+verified against npm or PyPI are used for statistics and saved to CSV; source
+YAML is unchanged. Discovery is root-only: nested/monorepo packages and
+`setup.py` are not scanned or executed.
+Registry requests are serialized per origin, including retries. PyPI Stats
+attempts are spaced at least 1.1 seconds apart; retries honor applicable server
+cooldowns with exponential backoff. Exhausted retries or cooldowns beyond one
+minute still fail the run rather than publishing missing metrics as zero.
 
 Set `monorepo: true` on entries whose repository metrics describe a larger
 parent product: maintenance is additionally capped at 1.5 and community

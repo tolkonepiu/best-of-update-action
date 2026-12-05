@@ -77,11 +77,11 @@ function fixture(
       }
       assert.match(
         body.query,
-        /packageJson:object\(expression:"HEAD:package\.json"\)\{__typename\}/
+        /packageJson:object\(expression:"HEAD:package\.json"\)\{__typename \.\.\. on Blob\{text\}\}/
       )
       assert.match(
         body.query,
-        /pyprojectToml:object\(expression:"HEAD:pyproject\.toml"\)\{__typename\}/
+        /pyprojectToml:object\(expression:"HEAD:pyproject\.toml"\)\{__typename \.\.\. on Blob\{text\}\}/
       )
       assert.doesNotMatch(body.query, /history|releaseAssets/)
       assert.equal(body.variables.since, undefined)
@@ -589,51 +589,105 @@ test('unknown GitHub rate removes a stale zero while retaining another provider 
   }
 })
 
-test('root registry manifest warnings use cached existence but each project own registry IDs', async () => {
+test('root registry discovery uses cached manifests while preserving each project explicit IDs', async () => {
   const calls: string[] = []
   const warnings: string[] = []
-  const source = provider({
-    warn: (message) => warnings.push(message),
-    fetch: fixture({
-      calls,
-      repo: repository({
-        packageJson: { __typename: 'Blob' },
-        pyprojectToml: { __typename: 'Blob' }
-      })
+  const registryCalls: string[] = []
+  const githubFetch = fixture({
+    calls,
+    repo: repository({
+      packageJson: {
+        __typename: 'Blob',
+        text: '{"name":"@scope/pkg","secret":"raw-manifest"}'
+      },
+      pyprojectToml: { __typename: 'Blob', text: '[project]\nname = "Foo_bar"' }
     })
   })
-  await source.enrich(
-    { ...project, npm_id: 'secret-npm', pypi_id: 'secret-pypi' },
+  const source = provider({
+    warn: (message) => warnings.push(message),
+    fetch: async (input, init) => {
+      const url = String(input)
+      if (url.startsWith('https://api.github.com/'))
+        return githubFetch(input, init)
+      registryCalls.push(url)
+      assert.equal(new Headers(init?.headers).get('authorization'), null)
+      return Response.json(
+        url.includes('npmjs')
+          ? { name: '@scope/pkg' }
+          : { info: { name: 'foo-bar' } }
+      )
+    }
+  })
+  const explicit = { ...project, npm_id: 'secret-npm', pypi_id: 'secret-pypi' }
+  const original = structuredClone(explicit)
+  const first = await source.enrich(explicit, now)
+  assert.equal(first.npm_id, explicit.npm_id)
+  assert.equal(first.pypi_id, explicit.pypi_id)
+  assert.deepEqual(explicit, original)
+  assert.deepEqual(registryCalls, [])
+  const count = calls.length
+  const discovered = await source.enrich(
+    { ...project, github_id: 'OWNER/REPO' },
     now
   )
-  warnings.length = 0
-  const count = calls.length
-  await source.enrich({ ...project, github_id: 'OWNER/REPO' }, now)
   assert.equal(calls.length, count)
-  assert.equal(warnings.length, 2)
-  assert.match(warnings[0], /OWNER\/REPO.*package\.json.*npm_id/)
-  assert.match(warnings[1], /OWNER\/REPO.*pyproject\.toml.*pypi_id/)
-  assert.doesNotMatch(
-    warnings.join('\n'),
-    /private-token|secret-npm|secret-pypi/
+  assert.equal(discovered.npm_id, '@scope/pkg')
+  assert.equal(discovered.pypi_id, 'foo-bar')
+  assert.equal(
+    (await source.enrich({ ...project, npm_id: 'manual' }, now)).npm_id,
+    'manual'
   )
-  warnings.length = 0
-  await source.enrich({ ...project, npm_id: 'secret-npm' }, now)
-  assert.equal(warnings.length, 1)
-  assert.match(warnings[0], /pypi_id/)
-  warnings.length = 0
-  await source.enrich({ ...project, pypi_id: 'secret-pypi' }, now)
-  assert.equal(warnings.length, 1)
-  assert.match(warnings[0], /npm_id/)
+  assert.equal(
+    (await source.enrich({ ...project, pypi_id: 'manual' }, now)).pypi_id,
+    'manual'
+  )
+  assert.equal(registryCalls.length, 2)
+  assert.deepEqual(warnings, [])
+  assert.doesNotMatch(
+    JSON.stringify(discovered),
+    /raw-manifest|private-token|packageJson|pyprojectToml/
+  )
 })
 
-test('missing root manifests and omitted optional existence fields do not warn; malformed supplied fields fail closed', async () => {
-  for (const fields of [{}, { packageJson: null, pyprojectToml: null }]) {
+test('explicit IDs bypass even malformed manifests without mutating callers', async () => {
+  const input = { ...project, npm_id: 'manual-npm', pypi_id: 'Manual_PyPI' }
+  const original = structuredClone(input)
+  const result = await provider({
+    fetch: fixture({
+      repo: repository({
+        packageJson: {
+          __typename: 'Blob',
+          text: '{private-token raw-manifest'
+        },
+        pyprojectToml: { __typename: 'Blob', text: '[invalid raw-manifest' }
+      })
+    })
+  }).enrich(input, now)
+  assert.equal(result.npm_id, input.npm_id)
+  assert.equal(result.pypi_id, input.pypi_id)
+  assert.deepEqual(input, original)
+})
+
+test('missing root manifests and non-Blob objects skip discovery; malformed supplied fields fail closed', async () => {
+  for (const fields of [
+    {},
+    { packageJson: null, pyprojectToml: null },
+    {
+      packageJson: { __typename: 'Tree', text: '{"name":"ignored"}' },
+      pyprojectToml: { __typename: 'Tree' }
+    },
+    {
+      packageJson: { __typename: 'Blob' },
+      pyprojectToml: { __typename: 'Blob', text: null }
+    }
+  ]) {
     const warnings: string[] = []
-    await provider({
+    const result = await provider({
       warn: (message) => warnings.push(message),
       fetch: fixture({ repo: repository(fields) })
     }).enrich(project, now)
+    assert.equal(result.npm_id, undefined)
+    assert.equal(result.pypi_id, undefined)
     assert.ok(!warnings.some((message) => /npm_id|pypi_id/.test(message)))
   }
   for (const fields of [
