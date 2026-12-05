@@ -4,8 +4,8 @@ import test from 'node:test'
 import {
   GitHubPacing,
   type GitHubClock
-} from '../src/providers/github-pacing.ts'
-import { GitHubProvider } from '../src/providers/github.ts'
+} from '../src/providers/github/pacing.ts'
+import { GitHubClient } from '../src/providers/github/client.ts'
 
 function fakeClock() {
   let time = 0
@@ -316,7 +316,7 @@ for (const status of [403, 502]) {
     const starts: { repo: string; at: number }[] = []
     const warnings: string[] = []
     let retries = 0
-    const source = new GitHubProvider(
+    const source = new GitHubClient(
       'token',
       {
         retries: status === 502 ? 1 : 0,

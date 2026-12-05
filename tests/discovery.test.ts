@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { HttpClient } from '../src/http.ts'
+import { HttpClient } from '../src/shared/http.ts'
 import { discoverNpm } from '../src/providers/npm.ts'
 import { discoverPypi } from '../src/providers/pypi.ts'
 

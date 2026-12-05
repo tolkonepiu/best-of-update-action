@@ -5,8 +5,8 @@ import {
   licenseAllowed,
   licensePresentation,
   normalizeLicense
-} from '../src/licenses.ts'
-import { html } from '../src/escape.ts'
+} from '../src/ranking/licenses.ts'
+import { html } from '../src/shared/escape.ts'
 import type { Project } from '../src/model.ts'
 
 function renderLicense(project: Project): string {

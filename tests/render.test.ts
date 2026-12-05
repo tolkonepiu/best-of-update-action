@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { defaultConfig, parseDocument } from '../src/config.ts'
-import { getChanges } from '../src/history.ts'
+import { defaultConfig } from '../src/document/configuration.ts'
+import { parseDocument } from '../src/document/parse.ts'
+import { getChanges } from '../src/history/changes.ts'
 import {
   groupProjects,
   prepareProjects,
   visibleProjects
-} from '../src/projects.ts'
+} from '../src/ranking/projects.ts'
 import {
   renderChanges,
   renderList as renderGroupedList
-} from '../src/render.ts'
-import { providerDefinitions } from '../src/providers/index.ts'
+} from '../src/render/markdown.ts'
+import { providers } from '../src/providers/index.ts'
 import type { Project, ProjectDocument } from '../src/model.ts'
 
 const now = new Date('2026-12-03T00:00:00Z')
@@ -704,24 +705,19 @@ test('registry presentation preserves provider links and metrics without command
 test('injected provider definition is rendered without provider-specific code', () => {
   const doc = document()
   const registry = [
-    ...providerDefinitions,
+    ...providers,
     {
-      ...providerDefinitions[0],
-      id: 'demo',
-      presentation: {
-        displayOrder: 5,
-        label: 'Demo',
-        showWhen: 'id' as const,
-        select: (project: Project) => ({
-          id:
-            typeof project.metadata?.demo_id === 'string'
-              ? project.metadata.demo_id
-              : undefined,
-          metrics: [{ kind: 'number' as const, icon: '📥', value: 1200 }]
-        }),
-        href: (id: string) =>
-          `https://example.org/packages/${encodeURIComponent(id)}`
-      }
+      label: 'Demo',
+      showWhen: 'id' as const,
+      view: (project: Project) => ({
+        id:
+          typeof project.metadata?.demo_id === 'string'
+            ? project.metadata.demo_id
+            : undefined,
+        metrics: [{ kind: 'number' as const, icon: '📥', value: 1200 }]
+      }),
+      href: (id: string) =>
+        `https://example.org/packages/${encodeURIComponent(id)}`
     }
   ]
   const project: Project = {
@@ -730,7 +726,7 @@ test('injected provider definition is rendered without provider-specific code', 
     github_id: 'owner/repo',
     metadata: { demo_id: 'demo-package' }
   }
-  const output = renderList(doc, [project], { now, registry })
+  const output = renderList(doc, [project], { now, providers: registry })
   assert.ok(
     output.includes(
       '[Demo](https://example.org/packages/demo-package) (📥 1.2K)'
@@ -739,7 +735,7 @@ test('injected provider definition is rendered without provider-specific code', 
   assert.ok(output.indexOf('[GitHub]') < output.indexOf('[Demo]'))
   const noGithub = renderList(doc, [project], {
     now,
-    registry: registry.filter((provider) => provider.id !== 'github')
+    providers: registry.filter((provider) => provider.label !== 'GitHub')
   })
   assert.ok(
     noGithub.includes(
@@ -750,7 +746,7 @@ test('injected provider definition is rendered without provider-specific code', 
     { up: [], down: [], added: [project] },
     doc,
     now,
-    registry.filter((provider) => provider.id !== 'github')
+    registry.filter((provider) => provider.label !== 'GitHub')
   )
   assert.ok(
     changes.includes(
@@ -763,26 +759,21 @@ test('provider metric data is escaped without changing literal parentheses', () 
   const doc = document()
   const registry = [
     {
-      ...providerDefinitions[0],
-      id: 'unsafe',
-      presentation: {
-        displayOrder: 1,
-        label: 'Unsafe',
-        showWhen: 'id' as const,
-        select: () => ({
-          id: 'package',
-          metrics: [
-            {
-              kind: 'number' as const,
-              icon: '<img src=x>',
-              value: 1,
-              suffix: ' [link](javascript:evil)\n(total)'
-            },
-            { kind: 'date' as const, value: '<script>\nX' }
-          ]
-        }),
-        href: () => 'https://example.org/package'
-      }
+      label: 'Unsafe',
+      showWhen: 'id' as const,
+      view: () => ({
+        id: 'package',
+        metrics: [
+          {
+            kind: 'number' as const,
+            icon: '<img src=x>',
+            value: 1,
+            suffix: ' [link](javascript:evil)\n(total)'
+          },
+          { kind: 'date' as const, value: '<script>\nX' }
+        ]
+      }),
+      href: () => 'https://example.org/package'
     }
   ]
   const output = renderList(
@@ -790,7 +781,7 @@ test('provider metric data is escaped without changing literal parentheses', () 
     [{ github_id: 'example/project', name: 'Example', category: 'tools' }],
     {
       now,
-      registry
+      providers: registry
     }
   )
   assert.ok(output.includes('&lt;img src=x&gt;'))
@@ -1065,7 +1056,7 @@ test('legacy resource and provider links oracle with robust category heading', (
     renderList(
       doc,
       [{ github_id: 'example/empty', name: 'Empty', category: 'Tools_ID' }],
-      { now, registry: [] }
+      { now, providers: [] }
     ).includes('- _No project information available._\n</details>')
   )
   doc.categories = [{ category: "bad' onclick='evil", title: 'Unsafe' }]

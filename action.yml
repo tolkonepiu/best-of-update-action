@@ -1,5 +1,5 @@
 name: Best-of update
-description: Generate a best-of list, filtered updates, and CSV history with GitHub metadata
+description: Build a ranked best-of list with change digests and CSV history from GitHub, npm, PyPI and Docker Hub metadata
 author: best-of-lists contributors
 branding:
   icon: award

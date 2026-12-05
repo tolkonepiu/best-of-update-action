@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { z } from 'zod'
-import { responseDiagnostics, schemaDiagnostics } from '../src/diagnostics.ts'
+import {
+  responseDiagnostics,
+  schemaDiagnostics
+} from '../src/shared/diagnostics.ts'
 
 test('response diagnostics report status and GitHub request ID only', () => {
   assert.equal(

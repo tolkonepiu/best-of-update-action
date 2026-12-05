@@ -1,99 +1,13 @@
-import semver from 'semver'
-import { defaultConfig } from './config.ts'
+import { licenseAllowed, normalizeLicense } from './licenses.ts'
+import { mergeDate, type DateKey, type NumericKey } from '../shared/merge.ts'
+import type { Config, DownloadSource, Project } from '../model.ts'
 import {
-  isPermissiveLicense,
-  licenseAllowed,
-  normalizeLicense
-} from './licenses.ts'
-import type { Config, DownloadSource, Project } from './model.ts'
+  calculateProjectScore,
+  downloadSources,
+  monthsInactive
+} from './projectrank.ts'
 
-export function monthsSince(value: string, now: Date): number {
-  const date = new Date(value)
-  return (
-    (now.getUTCFullYear() - date.getUTCFullYear()) * 12 +
-    now.getUTCMonth() -
-    date.getUTCMonth()
-  )
-}
-
-function downloadSources(
-  project: Project
-): Partial<Record<DownloadSource, number>> {
-  const sources = { ...project.metadata?.monthly_download_sources }
-  for (const source of ['npm', 'pypi'] as const) {
-    const value = project[`${source}_monthly_downloads`]
-    if (value !== undefined) sources[source] ??= value
-  }
-  return sources
-}
-
-export function calculateProjectScore(
-  project: Project,
-  now = new Date(),
-  config: Config = defaultConfig
-): number {
-  if (project.resource) return 0
-  const log = (value = 0) => Math.log1p(value)
-  const sources = downloadSources(project)
-  const registry = Object.entries(sources).filter(
-    ([source]) => source !== 'github'
-  )
-  const tracked = Object.values(sources).reduce((sum, value) => sum + value, 0)
-  const untracked = Math.max(0, (project.monthly_downloads ?? 0) - tracked)
-  const registryKnown =
-    registry.length > 0 ||
-    untracked > 0 ||
-    (project.monthly_downloads !== undefined && sources.github === undefined)
-  const downloads = registry.reduce((sum, [, value]) => sum + value, untracked)
-  const popularity =
-    log(project.star_count) +
-    0.25 * log(project.fork_count) +
-    0.25 * log(project.watchers_count)
-  const adoption =
-    registryKnown || (project.dependent_project_count ?? 0) > 0
-      ? log(downloads + (project.dependent_project_count ?? 0))
-      : 0.5 * log(sources.github)
-  const maintenance = Math.min(
-    config.projectrank_maintenance_cap,
-    project.monorepo ? 1.5 : Infinity,
-    0.5 * log(project.recent_commit_count) +
-      0.25 * log(project.closed_issue_count)
-  )
-  const community = project.monorepo
-    ? 0
-    : Math.min(
-        config.projectrank_community_cap,
-        0.5 * log(project.contributor_count)
-      )
-  const recent = (value: string | undefined, months: number) =>
-    !!value &&
-    Date.parse(value) <= now.getTime() &&
-    monthsSince(value, now) < months
-  let bonuses = 0
-  if (project.homepage && project.homepage !== project.github_url) bonuses++
-  if (normalizeLicense(project.license).status === 'spdx')
-    bonuses += 1 + Number(isPermissiveLicense(project.license))
-  if ((project.release_count ?? 0) > 1) bonuses++
-  if (
-    project.latest_stable_release_number &&
-    /\d+\.\d+\.\d+/.test(project.latest_stable_release_number) &&
-    semver.coerce(project.latest_stable_release_number)
-  )
-    bonuses++
-  if (recent(project.latest_stable_release_published_at, 6)) bonuses++
-  if (recent(project.last_commit_pushed_at, 3)) bonuses++
-  if (project.created_at && monthsSince(project.created_at, now) >= 6) bonuses++
-  return (
-    0.645 *
-    (config.projectrank_popularity_weight * popularity +
-      config.projectrank_adoption_weight * adoption +
-      config.projectrank_maintenance_weight * maintenance +
-      config.projectrank_community_weight * community +
-      config.projectrank_quality_weight * bonuses)
-  )
-}
-
-const sums = [
+const sums: readonly NumericKey[] = [
   'commit_count',
   'recent_commit_count',
   'star_count',
@@ -106,13 +20,13 @@ const sums = [
   'closed_issue_count',
   'dependent_project_count',
   'contributor_count'
-] as const
-const dates = [
+]
+const dates: readonly DateKey[] = [
   'created_at',
   'updated_at',
   'last_commit_pushed_at',
   'latest_stable_release_published_at'
-] as const
+]
 
 function eligible(project: Project, config: Config, now: Date): boolean {
   if (project.show === false) return false
@@ -137,11 +51,11 @@ function eligible(project: Project, config: Config, now: Date): boolean {
     !licenseAllowed(project.license, config.allowed_licenses)
   )
     return false
-  const active = project.last_commit_pushed_at ?? project.updated_at
+  const inactive = monthsInactive(project, now)
   return !(
-    active &&
+    inactive !== undefined &&
     config.project_dead_months > 0 &&
-    monthsSince(active, now) > config.project_dead_months
+    inactive > config.project_dead_months
   )
 }
 
@@ -184,19 +98,10 @@ export function prepareProjects(
       group.metadata = { ...group.metadata, monthly_download_sources: combined }
     }
     for (const key of sums) {
-      if (child[key] !== undefined) group[key] = (group[key] ?? 0) + child[key]
-    }
-    for (const key of dates) {
       const value = child[key]
-      if (
-        value &&
-        (!group[key] ||
-          (key === 'created_at'
-            ? Date.parse(value) < Date.parse(group[key])
-            : Date.parse(value) > Date.parse(group[key])))
-      )
-        group[key] = value
+      if (value !== undefined) group[key] = (group[key] ?? 0) + value
     }
+    for (const key of dates) mergeDate(group, key, child[key])
   }
   for (const project of flat) {
     if (project.metadata?.github_unavailable) {

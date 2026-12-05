@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import PQueue from 'p-queue'
-import { boundedFetch, type Dependencies } from '../http.ts'
+import { boundedFetch, type Dependencies } from '../../shared/http.ts'
 
 export interface GitHubClock {
   now: () => number
@@ -77,7 +77,7 @@ export class GitHubPacing {
       const signal = AbortSignal.any(signals)
       signal.throwIfAborted()
       while (time.now() < this.nextEligibleAt) {
-        await time.sleep(this.nextEligibleAt - time.now(), signal)
+        await time.sleep(Math.max(0, this.nextEligibleAt - time.now()), signal)
         signal.throwIfAborted()
       }
       signal.throwIfAborted()

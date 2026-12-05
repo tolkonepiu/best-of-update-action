@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { html, httpUrl, markdown, validUrl } from '../src/escape.ts'
-import { monthsForRate } from '../src/metadata.ts'
-import { monthsSince } from '../src/projects.ts'
+import { html, httpUrl, markdown, validUrl } from '../src/shared/escape.ts'
+import { monthsForRate, monthsSince } from '../src/shared/dates.ts'
 
 test('HTML and Markdown are distinct contexts', () => {
   assert.equal(

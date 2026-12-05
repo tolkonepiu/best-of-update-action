@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { defaultConfig } from '../src/config.ts'
-import { getChanges, parseHistory, writeHistory } from '../src/history.ts'
+import { defaultConfig } from '../src/document/configuration.ts'
+import { getChanges } from '../src/history/changes.ts'
+import { parseHistory, writeHistory } from '../src/history/snapshot.ts'
 import type { Project } from '../src/model.ts'
-import { providerDefinitions } from '../src/providers/index.ts'
 
 test('package IDs and metrics remain compatible with CSV history', () => {
   const rows: Project[] = [
@@ -220,12 +220,10 @@ test('history preserves signed ranks and historical shortened license URLs', () 
   assert.deepEqual(parseHistory(writeHistory(projects)), projects)
 })
 
-test('history download-source filtering follows the supplied active registry', () => {
+test('history drops download sources unknown to the current version', () => {
   const csv =
-    'github_id,metadata\nowner/example,"{""monthly_download_sources"":{""npm"":""obsolete"",""pypi"":7},""custom"":true}"\n'
-  assert.throws(() => parseHistory(csv))
-  const registry = providerDefinitions.filter(({ id }) => id !== 'npm')
-  assert.deepEqual(parseHistory(csv, registry)[0].metadata, {
+    'github_id,metadata\nowner/example,"{""monthly_download_sources"":{""retired"":""obsolete"",""pypi"":7},""custom"":true}"\n'
+  assert.deepEqual(parseHistory(csv)[0].metadata, {
     monthly_download_sources: { pypi: 7 },
     custom: true
   })

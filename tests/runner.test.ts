@@ -12,16 +12,19 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { run } from '../src/runner.ts'
-import { parseHistory, writeHistory } from '../src/history.ts'
-import { HttpClient } from '../src/http.ts'
+import { parseHistory, writeHistory } from '../src/history/snapshot.ts'
+import { HttpClient } from '../src/shared/http.ts'
 import { z } from 'zod'
 import { setImmediate } from 'node:timers/promises'
 import type { Project } from '../src/model.ts'
-import { githubDefinition } from '../src/providers/github.ts'
-import { npmDefinition } from '../src/providers/npm.ts'
-import { pypiDefinition } from '../src/providers/pypi.ts'
-import type { RunOptions } from '../src/runner.ts'
-import { calculateProjectScore } from '../src/projects.ts'
+import {
+  GitHubProvider,
+  NpmProvider,
+  PypiProvider,
+  type MetadataCollector,
+  type Provider
+} from '../src/providers/index.ts'
+import { calculateProjectScore } from '../src/ranking/projectrank.ts'
 
 const now = new Date('2026-12-03T12:00:00Z')
 const fixture = `
@@ -201,9 +204,17 @@ async function workspace(t: {
   return root
 }
 
+/** A stand-in that applies to the same projects as `base`. */
+function like(base: Provider): Pick<MetadataCollector, 'id' | 'view'> {
+  return { id: base.id, view: (project) => base.view(project) }
+}
+const githubDefinition = like(new GitHubProvider())
+const npmDefinition = like(new NpmProvider())
+const pypiDefinition = like(new PypiProvider())
+
 function provider(
   enrich: (project: Project) => Promise<Project>
-): NonNullable<RunOptions['providers']>[number] {
+): MetadataCollector {
   return { ...githubDefinition, enrich }
 }
 
@@ -411,7 +422,7 @@ for (const [status, withHistory] of [
     }
     const calls: string[] = []
     let available = false
-    const providers: NonNullable<RunOptions['providers']>[number][] = [
+    const providers: MetadataCollector[] = [
       provider(async (project) => {
         if (project.name !== 'unavailable')
           return project.name === 'visible'

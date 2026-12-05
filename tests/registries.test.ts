@@ -4,13 +4,13 @@ import { syncBuiltinESMExports } from 'node:module'
 import { setImmediate } from 'node:timers/promises'
 import {
   createProviderContext,
-  providerDefinitions
+  providers,
+  PypiProvider
 } from '../src/providers/index.ts'
-import type { Dependencies } from '../src/http.ts'
+import type { Dependencies } from '../src/shared/http.ts'
 import type { Project } from '../src/model.ts'
-import { defaultConfig } from '../src/config.ts'
-import { renderList } from '../src/render.ts'
-import { pypiDefinition } from '../src/providers/pypi.ts'
+import { defaultConfig } from '../src/document/configuration.ts'
+import { renderList } from '../src/render/markdown.ts'
 
 async function enrichPackages(
   project: Project,
@@ -18,12 +18,8 @@ async function enrichPackages(
   deps: Dependencies = {}
 ): Promise<Project> {
   const context = createProviderContext('', deps, now)
-  for (const provider of providerDefinitions) {
-    if (
-      provider.id !== 'github' &&
-      provider.enrich &&
-      provider.presentation.select(project).id
-    )
+  for (const provider of providers) {
+    if (provider.id !== 'github' && provider.view(project).id)
       project = await provider.enrich(project, context)
   }
   return project
@@ -47,16 +43,15 @@ async function tick(t: TestContext, ms: number) {
 }
 
 test('definitions expose deterministic collection order and shared ID selection', () => {
-  const providers = providerDefinitions
   assert.deepEqual(
     providers.map((provider) => provider.id),
-    ['github', 'npm', 'pypi', 'dockerhub']
+    ['github', 'pypi', 'npm', 'dockerhub']
   )
   assert.equal(
     providers.every(
       (provider) =>
         Boolean(
-          provider.presentation.select({
+          provider.view({
             github_id: 'example/manual',
             name: 'manual'
           }).id
@@ -69,7 +64,7 @@ test('definitions expose deterministic collection order and shared ID selection'
     providers
       .filter(
         (provider) =>
-          provider.presentation.select({
+          provider.view({
             github_id: 'example/npm',
             name: 'npm',
             npm_id: 'test'
@@ -411,12 +406,12 @@ test('PyPI Stats recovery and consecutive packages retain per-attempt pacing', a
     },
     now
   )
-  assert.ok(pypiDefinition.enrich)
-  const first = pypiDefinition.enrich(
+  const pypi = new PypiProvider()
+  const first = pypi.enrich(
     { github_id: 'example/first', pypi_id: 'first', monthly_downloads: 999 },
     context
   )
-  const second = pypiDefinition.enrich(
+  const second = pypi.enrich(
     { github_id: 'example/second', pypi_id: 'second' },
     context
   )

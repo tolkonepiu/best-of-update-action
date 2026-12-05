@@ -1,28 +1,22 @@
-import { randomUUID } from 'node:crypto'
-import {
-  mkdir,
-  readFile,
-  readdir,
-  realpath,
-  rename,
-  rm,
-  writeFile
-} from 'node:fs/promises'
 import path from 'node:path'
 import PQueue from 'p-queue'
-import { parseDocument } from './config.ts'
-import { getChanges, parseHistory, writeHistory } from './history.ts'
-import type { Project } from './model.ts'
-import { groupProjects, prepareProjects, visibleProjects } from './projects.ts'
+import { parseDocument } from './document/parse.ts'
+import { getChanges } from './history/changes.ts'
+import { parseHistory, writeHistory } from './history/snapshot.ts'
+import type { Config, Project } from './model.ts'
+import {
+  groupProjects,
+  prepareProjects,
+  visibleProjects
+} from './ranking/projects.ts'
 import {
   createProviderContext,
-  providerDefinitions
+  providers as defaultProviders,
+  type MetadataCollector,
+  type ProviderContext
 } from './providers/index.ts'
-import type {
-  DefinitionContract,
-  ProviderDefinitions
-} from './providers/types.ts'
-import { renderChanges, renderList } from './render.ts'
+import { renderChanges, renderList } from './render/markdown.ts'
+import { Workspace } from './workspace.ts'
 
 export interface RunOptions {
   workspace: string
@@ -30,11 +24,7 @@ export interface RunOptions {
   token?: string
   now?: Date
   warn?: (message: string) => void
-  providers?: readonly Pick<
-    DefinitionContract,
-    'id' | 'enrich' | 'presentation'
-  >[]
-  registry?: ProviderDefinitions
+  providers?: readonly MetadataCollector[]
 }
 
 export interface RunResult {
@@ -44,52 +34,66 @@ export interface RunResult {
   project_count: number
 }
 
-function missing(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException).code === 'ENOENT'
+interface Paths {
+  projects: string
+  output: string
+  updates: string
+  history?: { folder: string; snapshot: string; changes: string }
+  header?: string
+  footer?: string
 }
 
-// Missing leaves still have a physical identity through their nearest existing ancestor.
-async function canonicalPath(file: string): Promise<string> {
-  let ancestor = file
-  for (;;) {
-    try {
-      const actual = await realpath(ancestor)
-      return path.join(actual, path.relative(ancestor, file))
-    } catch (error) {
-      if (!missing(error)) throw error
-      ancestor = path.dirname(ancestor)
-    }
+async function resolvePaths(
+  workspace: Workspace,
+  projectsFile: string,
+  config: Config,
+  date: string
+): Promise<Paths> {
+  const optional = (file: string | undefined) =>
+    file ? workspace.resolve(file) : Promise.resolve(undefined)
+  const historyFolder = config.projects_history_folder
+  const paths: Paths = {
+    projects: projectsFile,
+    output: await workspace.resolve(config.output_file),
+    updates: await workspace.resolve(
+      path.join(path.dirname(config.output_file), 'latest-changes.md')
+    ),
+    history:
+      historyFolder === null
+        ? undefined
+        : {
+            folder: await workspace.resolve(historyFolder),
+            snapshot: await workspace.resolve(
+              path.join(historyFolder, `${date}_projects.csv`)
+            ),
+            changes: await workspace.resolve(
+              path.join(historyFolder, `${date}_changes.md`)
+            )
+          },
+    header: await optional(config.markdown_header_file),
+    footer: await optional(config.markdown_footer_file)
   }
+  await Workspace.assertDistinct(
+    [paths.projects, paths.header, paths.footer].filter(
+      (file): file is string => !!file
+    ),
+    [
+      paths.output,
+      paths.updates,
+      paths.history?.snapshot,
+      paths.history?.changes
+    ].filter((file): file is string => !!file)
+  )
+  return paths
 }
 
-async function workspacePath(root: string, value: string): Promise<string> {
-  if (!value || path.isAbsolute(value)) {
-    throw new Error(`Expected a relative repository path: ${value}`)
-  }
-  const resolved = path.resolve(root, value)
-  if (resolved === root || !resolved.startsWith(`${root}${path.sep}`)) {
-    throw new Error(`Path leaves the repository: ${value}`)
-  }
-  const actual = await canonicalPath(resolved)
-  if (actual !== root && !actual.startsWith(`${root}${path.sep}`)) {
-    throw new Error(`Symlink leaves the repository: ${value}`)
-  }
-  return resolved
-}
-
-async function latestHistory(
+/** The latest snapshot dated no later than `date`. */
+async function previousSnapshot(
+  workspace: Workspace,
   folder: string,
-  date: string,
-  registry: ProviderDefinitions
+  date: string
 ): Promise<Project[]> {
-  let names: string[]
-  try {
-    names = await readdir(folder)
-  } catch (error) {
-    if (missing(error)) return []
-    throw error
-  }
-  const latest = names
+  const latest = (await workspace.list(folder))
     .filter(
       (name) =>
         /^\d{4}-\d{2}-\d{2}_projects\.csv$/.test(name) &&
@@ -98,152 +102,111 @@ async function latestHistory(
     .sort()
     .at(-1)
   if (!latest) return []
-  const file = await workspacePath(folder, latest)
-  return parseHistory(await readFile(file, 'utf8'), registry)
+  const file = await workspace.resolve(
+    workspace.relative(path.join(folder, latest))
+  )
+  return parseHistory(await workspace.read(file))
 }
 
-export async function run(options: RunOptions): Promise<RunResult> {
-  const root = await realpath(options.workspace)
-  const registry = options.registry ?? providerDefinitions
-  const now = options.now ?? new Date()
-  if (!Number.isFinite(now.getTime()))
-    throw new Error('Invalid generation date')
-  const date = now.toISOString().slice(0, 10)
-  const projectsFile = await workspacePath(
-    root,
-    options.projectsFile ?? 'projects.yaml'
-  )
-  const document = parseDocument(await readFile(projectsFile, 'utf8'), registry)
-  const config = document.configuration
-  const output = await workspacePath(root, config.output_file)
-  const updates = await workspacePath(
-    root,
-    path.join(path.dirname(config.output_file), 'latest-changes.md')
-  )
-  const historyFolder =
-    config.projects_history_folder === null
-      ? undefined
-      : await workspacePath(root, config.projects_history_folder)
-  const historyFile = historyFolder
-    ? await workspacePath(
-        root,
-        path.join(config.projects_history_folder!, `${date}_projects.csv`)
-      )
-    : undefined
-  const changesFile = historyFolder
-    ? await workspacePath(
-        root,
-        path.join(config.projects_history_folder!, `${date}_changes.md`)
-      )
-    : undefined
-  const headerFile = config.markdown_header_file
-    ? await workspacePath(root, config.markdown_header_file)
-    : undefined
-  const footerFile = config.markdown_footer_file
-    ? await workspacePath(root, config.markdown_footer_file)
-    : undefined
-  const inputs = new Set(
-    await Promise.all(
-      [projectsFile, headerFile, footerFile]
-        .filter((file): file is string => Boolean(file))
-        .map((file) => realpath(file))
-    )
-  )
-  const destinations = [output, updates, historyFile, changesFile].filter(
-    (file): file is string => Boolean(file)
-  )
-  const actualDestinations = await Promise.all(destinations.map(canonicalPath))
-  if (
-    new Set(actualDestinations).size !== actualDestinations.length ||
-    actualDestinations.some((file) => inputs.has(file))
-  ) {
-    throw new Error(
-      'Generated paths must be distinct and must not overwrite input files'
-    )
-  }
-
-  const [previous, header, footer] = await Promise.all([
-    historyFolder
-      ? latestHistory(historyFolder, date, registry)
-      : Promise.resolve([]),
-    headerFile ? readFile(headerFile, 'utf8') : Promise.resolve(''),
-    footerFile ? readFile(footerFile, 'utf8') : Promise.resolve('')
-  ])
-  const providers = options.providers ?? registry
-  const runAbortController = new AbortController()
-  const context = createProviderContext(
-    options.token ?? '',
-    { warn: options.warn },
-    now,
-    runAbortController.signal
-  )
+/** Runs every applicable provider over every project; the first failure aborts the rest. */
+async function collectMetadata(
+  projects: readonly Project[],
+  collectors: readonly MetadataCollector[],
+  context: ProviderContext,
+  abort: AbortController
+): Promise<Project[]> {
   const queue = new PQueue({ concurrency: 4 })
-  const enriched = await Promise.all(
-    document.projects.map((input) =>
+  return Promise.all(
+    projects.map((input) =>
       queue.add(
         async () => {
           let project = input
-          for (const provider of providers) {
-            context.signal?.throwIfAborted()
-            if (provider.enrich && provider.presentation.select(project).id) {
-              try {
-                project = await provider.enrich(project, context)
-              } catch (error) {
-                const reason =
-                  error instanceof Error
-                    ? error.message
-                    : 'Unknown metadata error'
-                const failure = new Error(
-                  `Metadata collection failed for "${project.github_id}" via ${provider.id}: ${reason}`,
-                  { cause: error }
-                )
-                // Abort before this task releases its slot, so queued projects cannot start.
-                runAbortController.abort(failure)
-                throw failure
-              }
+          for (const collector of collectors) {
+            abort.signal.throwIfAborted()
+            if (!collector.view(project).id) continue
+            try {
+              project = await collector.enrich(project, context)
+            } catch (error) {
+              const reason =
+                error instanceof Error
+                  ? error.message
+                  : 'Unknown metadata error'
+              const failure = new Error(
+                `Metadata collection failed for "${project.github_id}" via ${collector.id}: ${reason}`,
+                { cause: error }
+              )
+              // Abort before this task releases its slot, so queued projects cannot start.
+              abort.abort(failure)
+              throw failure
             }
           }
           return project
         },
-        { signal: runAbortController.signal }
+        { signal: abort.signal }
       )
     )
+  )
+}
+
+export async function run(options: RunOptions): Promise<RunResult> {
+  const workspace = await Workspace.open(options.workspace)
+  const now = options.now ?? new Date()
+  if (!Number.isFinite(now.getTime()))
+    throw new Error('Invalid generation date')
+  const date = now.toISOString().slice(0, 10)
+  const projectsFile = await workspace.resolve(
+    options.projectsFile ?? 'projects.yaml'
+  )
+  const document = parseDocument(await workspace.read(projectsFile))
+  const config = document.configuration
+  const paths = await resolvePaths(workspace, projectsFile, config, date)
+
+  const [previous, header, footer] = await Promise.all([
+    paths.history
+      ? previousSnapshot(workspace, paths.history.folder, date)
+      : [],
+    paths.header ? workspace.read(paths.header) : '',
+    paths.footer ? workspace.read(paths.footer) : ''
+  ])
+  const abort = new AbortController()
+  const context = createProviderContext(
+    options.token ?? '',
+    { warn: options.warn },
+    now,
+    abort.signal
+  )
+  const enriched = await collectMetadata(
+    document.projects,
+    options.providers ?? defaultProviders,
+    context,
+    abort
   )
 
   // All acquisition and rendering must succeed before touching published files.
   const prepared = prepareProjects(enriched, config, now)
   const display = groupProjects(prepared)
   const visible = visibleProjects(display)
-  const changes = getChanges(visible, previous, config)
-  const changesMarkdown = renderChanges(changes, document, now, registry)
+  const changes = renderChanges(
+    getChanges(visible, previous, config),
+    document,
+    now
+  )
   const files = new Map<string, string>([
-    [output, renderList(document, display, { header, footer, now, registry })],
-    [updates, changesMarkdown]
+    [paths.output, renderList(document, display, { header, footer, now })],
+    [paths.updates, changes]
   ])
-  if (historyFile && changesFile) {
-    files.set(historyFile, writeHistory(prepared))
-    files.set(changesFile, changesMarkdown)
+  if (paths.history) {
+    files.set(paths.history.snapshot, writeHistory(prepared))
+    files.set(paths.history.changes, changes)
   }
-  const staged: Array<{ temporary: string; destination: string }> = []
-  try {
-    for (const [destination, contents] of files) {
-      await mkdir(path.dirname(destination), { recursive: true })
-      const temporary = `${destination}.${randomUUID()}.tmp`
-      staged.push({ temporary, destination })
-      await writeFile(temporary, contents, { flag: 'wx' })
-    }
-    for (const { temporary, destination } of staged) {
-      await rename(temporary, destination)
-    }
-  } finally {
-    await Promise.all(
-      staged.map(({ temporary }) => rm(temporary, { force: true }))
-    )
-  }
+  await workspace.writeAll(files)
+
   return {
-    output_file: path.relative(root, output),
-    history_file: historyFile ? path.relative(root, historyFile) : '',
-    updates_file: path.relative(root, updates),
+    output_file: workspace.relative(paths.output),
+    history_file: paths.history
+      ? workspace.relative(paths.history.snapshot)
+      : '',
+    updates_file: workspace.relative(paths.updates),
     project_count: visible.reduce(
       (count, project) => count + 1 + (project.projects?.length ?? 0),
       0

@@ -3,7 +3,7 @@ import test, { type TestContext } from 'node:test'
 import { syncBuiltinESMExports } from 'node:module'
 import { setImmediate } from 'node:timers/promises'
 import { z } from 'zod'
-import { HttpClient, retryWait } from '../src/http.ts'
+import { HttpClient, retryWait } from '../src/shared/http.ts'
 
 const url = 'https://registry.example/pkg'
 const schema = z.object({ value: z.number() })

@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import { defaultAllowedLicenses } from '../licenses.ts'
-import { nonEmptyStringSchema, nonNegativeNumberSchema } from './project.ts'
+import { defaultAllowedLicenses } from '../ranking/licenses.ts'
+import { nonEmptyStringSchema, nonNegativeNumberSchema } from './scalars.ts'
 
 export const configurationSchema = z.strictObject({
   project_inactive_months: nonNegativeNumberSchema.default(6),
@@ -52,3 +52,5 @@ export const labelSchema = z.strictObject({
   description: nonEmptyStringSchema.optional(),
   url: nonEmptyStringSchema.optional()
 })
+
+export const defaultConfig = configurationSchema.parse({})
