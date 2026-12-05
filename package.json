@@ -1,10 +1,16 @@
 {
   "name": "best-of-update-action",
-  "version": "4.0.0",
-  "description": "Generate best-of lists and history in a single TypeScript GitHub Action",
+  "version": "4.0.1",
+  "description": "GitHub Action that builds ranked best-of lists with change digests and CSV history from GitHub, npm, PyPI and Docker Hub metadata",
   "private": true,
   "type": "module",
   "license": "MIT",
+  "keywords": [
+    "github-action",
+    "best-of",
+    "awesome-list",
+    "ranking"
+  ],
   "engines": {
     "node": "v26.14.0"
   },

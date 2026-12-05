@@ -1,8 +1,8 @@
 import parse from 'spdx-expression-parse'
 import ids from 'spdx-license-ids/index.json' with { type: 'json' }
 import deprecatedIds from 'spdx-license-ids/deprecated.json' with { type: 'json' }
-import { httpUrl } from './escape.ts'
-import type { LicenseInfo, Project } from './model.ts'
+import { httpUrl } from '../shared/escape.ts'
+import type { LicenseInfo, Project } from '../model.ts'
 
 export const defaultAllowedLicenses = [
   'MIT',
@@ -27,28 +27,36 @@ export function normalizeLicense(
 ): LicenseInfo {
   const raw = value?.trim()
   const url = httpUrl(evidenceUrl)
-  if (!raw) return { status: 'none', ...(url ? { url } : {}) }
+  const evidence = url ? { url } : {}
+  if (!raw) return { status: 'none', ...evidence }
   const customUrl = httpUrl(raw)
   if (customUrl) return { status: 'custom', raw, url: url ?? customUrl }
-  if (/^(NOASSERTION|NONE|UNLICENSED)$/i.test(raw)) {
-    return { status: 'unknown', raw, ...(url ? { url } : {}) }
-  }
-  let expression = raw
-  try {
-    parse(expression)
-  } catch {
-    const matched = [...ids, ...deprecatedIds].find(
-      (id) => id.toLowerCase() === raw.toLowerCase()
-    )
-    if (!matched) return { status: 'unknown', raw, ...(url ? { url } : {}) }
-    expression = matched
+  const expression = /^(NOASSERTION|NONE|UNLICENSED)$/i.test(raw)
+    ? undefined
+    : spdxExpression(raw)
+  return expression
+    ? { status: 'spdx', expression, raw, ...evidence }
+    : { status: 'unknown', raw, ...evidence }
+}
+
+const knownIds = [...ids, ...deprecatedIds]
+
+/** A parseable SPDX expression, accepting identifiers in any letter case. */
+function spdxExpression(raw: string): string | undefined {
+  const lower = raw.toLowerCase()
+  for (const candidate of [
+    raw,
+    knownIds.find((id) => id.toLowerCase() === lower)
+  ]) {
+    if (!candidate) continue
     try {
-      parse(expression)
+      parse(candidate)
+      return candidate
     } catch {
-      return { status: 'unknown', raw, ...(url ? { url } : {}) }
+      // Try the next candidate.
     }
   }
-  return { status: 'spdx', expression, raw, ...(url ? { url } : {}) }
+  return undefined
 }
 
 // @types omits the parser's WITH exception field.
@@ -120,21 +128,12 @@ export function licensePresentation(project: Project): {
   suffix: string
 } {
   const info = normalizeLicense(project.license, project.license_url)
-  let label: string
-  switch (info.status) {
-    case 'spdx':
-      label = expressionText(parse(info.expression))
-      break
-    case 'custom':
-      label = 'Custom'
-      break
-    case 'unknown':
-      label = 'Unknown'
-      break
-    case 'none':
-      label = 'Unlicensed'
-      break
-  }
+  const label =
+    info.status === 'spdx'
+      ? expressionText(parse(info.expression))
+      : { custom: 'Custom', unknown: 'Unknown', none: 'Unlicensed' }[
+          info.status
+        ]
   let suffix = ''
   if (project.license_scope) suffix += ` — scope: ${project.license_scope}`
   if (project.license_note) suffix += ` — ${project.license_note}`

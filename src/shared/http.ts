@@ -120,9 +120,13 @@ export class HttpClient {
     for (let attempt = 0; ; attempt++) {
       signal?.throwIfAborted()
       while (performance.now() < state.nextEligibleAt) {
-        await delay(state.nextEligibleAt - performance.now(), undefined, {
-          signal
-        })
+        await delay(
+          Math.max(0, state.nextEligibleAt - performance.now()),
+          undefined,
+          {
+            signal
+          }
+        )
         signal?.throwIfAborted()
       }
       signal?.throwIfAborted()

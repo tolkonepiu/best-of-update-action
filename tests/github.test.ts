@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import { defaultConfig, parseDocument } from '../src/config.ts'
-import { GitHubProvider } from '../src/providers/github.ts'
+import { defaultConfig } from '../src/document/configuration.ts'
+import { parseDocument } from '../src/document/parse.ts'
+import { GitHubClient } from '../src/providers/github/client.ts'
 import { createProviderContext } from '../src/providers/index.ts'
-import { licensePresentation, normalizeLicense } from '../src/licenses.ts'
-import { prepareProjects } from '../src/projects.ts'
-import type { Dependencies } from '../src/http.ts'
+import {
+  licensePresentation,
+  normalizeLicense
+} from '../src/ranking/licenses.ts'
+import { prepareProjects } from '../src/ranking/projects.ts'
+import type { Dependencies } from '../src/shared/http.ts'
 import type { Project } from '../src/model.ts'
 
 const now = new Date('2026-12-03T00:00:00Z')
@@ -122,7 +126,7 @@ function fixture(
 }
 function provider(deps: Dependencies = {}) {
   let time = 0
-  return new GitHubProvider(
+  return new GitHubClient(
     'private-token',
     { retries: 0, ...deps },
     {
@@ -210,7 +214,7 @@ test('missing and blank GitHub descriptions stay unset', async () => {
 
 test('GitHub enrichment requires a token; no unauthenticated fallback', async () => {
   let calls = 0
-  const source = new GitHubProvider('', {
+  const source = new GitHubClient('', {
     fetch: async () => {
       calls++
       throw new Error('must not fetch')
@@ -806,7 +810,7 @@ for (const failure of [500, 502, 503, 504, 'transport', 'exhausted'] as const) {
     let attempts = 0
     const input = { ...project, commit_count: 9, github_release_downloads: 777 }
     const before = structuredClone(input)
-    const source = new GitHubProvider(
+    const source = new GitHubClient(
       'private-token',
       {
         fetch: fixture({

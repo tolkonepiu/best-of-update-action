@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { defaultConfig, parseDocument } from '../src/config.ts'
+import { defaultConfig } from '../src/document/configuration.ts'
+import { parseDocument } from '../src/document/parse.ts'
+import { calculateProjectScore } from '../src/ranking/projectrank.ts'
 import {
-  calculateProjectScore,
   groupProjects,
   prepareProjects as prepareFlatProjects,
   visibleProjects
-} from '../src/projects.ts'
+} from '../src/ranking/projects.ts'
 import type { Config, Project } from '../src/model.ts'
 
 const now = new Date('2026-12-03T00:00:00Z')

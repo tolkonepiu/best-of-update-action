@@ -1,57 +1,16 @@
 import { z } from 'zod'
-import type { HttpClient } from '../http.ts'
+import { monthsForRate } from '../shared/dates.ts'
+import { copyProject, mergeDate, monthly } from '../shared/merge.ts'
 import type { Project } from '../model.ts'
-import { copyProject, date, monthly, monthsForRate } from '../metadata.ts'
-import { packageId } from './ids.ts'
-import type { ProviderDefinition } from './types.ts'
+import { metric, nonEmptyStringSchema, timestamp } from '../document/scalars.ts'
 import {
-  metric,
-  timestamp,
-  nonEmptyStringSchema,
-  nonNegativeNumberSchema,
-  historyField
-} from '../schemas/scalars.ts'
-import { packageUrl } from './registry.ts'
+  PackageProvider,
+  encodePackageId,
+  type ProviderContext,
+  type ProviderView
+} from './provider.ts'
 
-function dockerhubFields(date: z.ZodType<string>, mode: 'input' | 'history') {
-  const count = historyField(nonNegativeNumberSchema.optional(), mode, 'number')
-  return {
-    dockerhub_id: nonEmptyStringSchema.optional(),
-    dockerhub_url: nonEmptyStringSchema.optional(),
-    dockerhub_pulls: count,
-    dockerhub_stars: count,
-    dockerhub_latest_release_published_at: date.optional()
-  }
-}
-
-export const dockerhubDefinition: ProviderDefinition<
-  'dockerhub',
-  ReturnType<typeof dockerhubFields>,
-  true
-> = {
-  id: 'dockerhub',
-  monthlyDownloads: true,
-  fields: dockerhubFields,
-  enrich: (project, { http, now }) => enrich(project, http, now),
-  presentation: {
-    displayOrder: 50,
-    label: 'Docker Hub',
-    showWhen: 'id',
-    select: (p) => ({
-      id: p.dockerhub_id,
-      url: p.dockerhub_url,
-      metrics: [
-        { kind: 'number', icon: '📥', value: p.dockerhub_pulls },
-        { kind: 'number', icon: '⭐', value: p.dockerhub_stars },
-        { kind: 'date', value: p.dockerhub_latest_release_published_at }
-      ]
-    }),
-    href: (id) =>
-      packageUrl(id, (encoded) => `https://hub.docker.com/r/${encoded}`)
-  }
-}
-
-const dockerSchema = z
+const repositorySchema = z
   .object({
     name: z.string().optional(),
     last_updated: timestamp.nullish(),
@@ -66,48 +25,63 @@ const dockerSchema = z
       value.pull_count !== undefined
   )
 
-async function enrich(
-  project: Project,
-  http: HttpClient,
-  now: Date
-): Promise<Project> {
-  const rawId = nonEmptyStringSchema.parse(project.dockerhub_id)
-  const id = rawId.includes('/') ? rawId : `library/${rawId}`
-  if (id.split('/').length !== 2) throw new Error('Invalid Docker Hub ID')
-  const encoded = packageId(id, true)
-  const p = copyProject(project)
-  p.dockerhub_url ||= rawId.includes('/')
-    ? `https://hub.docker.com/r/${encoded}`
-    : `https://hub.docker.com/_/${packageId(rawId)}`
-  const data = await http.getJson(
-    `https://hub.docker.com/v2/repositories/${encoded}`,
-    dockerSchema
-  )
-  if (data) merge(p, data, now)
-  return p
-}
+export class DockerHubProvider extends PackageProvider {
+  readonly id = 'dockerhub'
+  readonly label = 'Docker Hub'
 
-function merge(
-  p: Project,
-  data: z.infer<typeof dockerSchema>,
-  now: Date
-): void {
-  date(p, 'created_at', data.date_registered)
-  date(p, 'updated_at', data.last_updated)
-  if (data.last_updated)
-    p.dockerhub_latest_release_published_at = data.last_updated
-  if (data.star_count !== undefined) {
-    const metadata = (p.metadata ??= {})
-    p.star_count =
-      (p.star_count ?? 0) -
-      (metadata.dockerhub_star_contribution ?? 0) +
-      data.star_count
-    p.dockerhub_stars = data.star_count
-    metadata.dockerhub_star_contribution = data.star_count
+  view(p: Project): ProviderView {
+    return {
+      id: p.dockerhub_id,
+      url: p.dockerhub_url,
+      metrics: [
+        { kind: 'number', icon: '📥', value: p.dockerhub_pulls },
+        { kind: 'number', icon: '⭐', value: p.dockerhub_stars },
+        { kind: 'date', value: p.dockerhub_latest_release_published_at }
+      ]
+    }
   }
-  if (data.pull_count !== undefined) {
-    p.dockerhub_pulls = data.pull_count
-    const months = monthsForRate(data.date_registered ?? p.created_at, now)
-    if (months) monthly(p, 'dockerhub', Math.floor(data.pull_count / months))
+
+  protected pageUrl(encodedId: string): string {
+    return `https://hub.docker.com/r/${encodedId}`
+  }
+
+  async enrich(
+    project: Project,
+    { http, now }: ProviderContext
+  ): Promise<Project> {
+    const rawId = nonEmptyStringSchema.parse(project.dockerhub_id)
+    const official = !rawId.includes('/')
+    const id = official ? `library/${rawId}` : rawId
+    if (id.split('/').length !== 2) throw new Error('Invalid Docker Hub ID')
+    const encoded = encodePackageId(id, true)
+    const p = copyProject(project)
+    p.dockerhub_url ||= official
+      ? `https://hub.docker.com/_/${encodePackageId(rawId)}`
+      : `https://hub.docker.com/r/${encoded}`
+    const data = await http.getJson(
+      `https://hub.docker.com/v2/repositories/${encoded}`,
+      repositorySchema
+    )
+    if (!data) return p
+    mergeDate(p, 'created_at', data.date_registered)
+    mergeDate(p, 'updated_at', data.last_updated)
+    if (data.last_updated)
+      p.dockerhub_latest_release_published_at = data.last_updated
+    if (data.star_count !== undefined) {
+      // Docker Hub stars add to GitHub stars; replace the previous contribution.
+      const metadata = p.metadata!
+      p.star_count =
+        (p.star_count ?? 0) -
+        (metadata.dockerhub_star_contribution ?? 0) +
+        data.star_count
+      p.dockerhub_stars = data.star_count
+      metadata.dockerhub_star_contribution = data.star_count
+    }
+    if (data.pull_count !== undefined) {
+      p.dockerhub_pulls = data.pull_count
+      const months = monthsForRate(data.date_registered ?? p.created_at, now)
+      if (months) monthly(p, 'dockerhub', Math.floor(data.pull_count / months))
+    }
+    return p
   }
 }

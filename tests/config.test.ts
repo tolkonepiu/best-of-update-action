@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { defaultConfig, parseDocument } from '../src/config.ts'
+import { defaultConfig } from '../src/document/configuration.ts'
+import { parseDocument } from '../src/document/parse.ts'
 import {
-  createProjectSchemas,
+  historyRecordSchema,
   projectFieldsSchema,
   projectSchema,
   yamlDateSchema
-} from '../src/schemas/project.ts'
-import { createHistoryRecordSchema } from '../src/schemas/history.ts'
-import { providerDefinitions } from '../src/providers/index.ts'
+} from '../src/document/project.ts'
 
 test('legacy defaults, render options and explicit zero/null are preserved', () => {
   assert.equal(defaultConfig.min_projectrank, 12)
@@ -274,7 +273,7 @@ test('schemas validate recursive records and typed metadata while preserving cus
 test('history can reuse project fields without imposing YAML timestamp syntax', () => {
   const pandasDate = '2026-12-03 12:34:56+00:00'
   assert.equal(yamlDateSchema.safeParse(pandasDate).success, false)
-  const historyFields = createHistoryRecordSchema(providerDefinitions)
+  const historyFields = historyRecordSchema
   const parsed = historyFields.parse({
     name: 'demo',
     github_id: 'owner/demo',
@@ -325,7 +324,7 @@ test('reject manual package IDs in root and nested YAML while retaining internal
   }
   assert.deepEqual(projectFieldsSchema.parse(fields), fields)
   assert.equal(
-    createProjectSchemas([providerDefinitions[0]]).project.parse({
+    projectSchema.parse({
       github_id: 'owner/demo'
     }).github_id,
     'owner/demo'
@@ -478,4 +477,20 @@ test('YAML normalizes absent, null and blank names/descriptions without trimming
     assert.throws(() =>
       parseDocument(`projects: [{github_id: owner/demo, ${field}: null}]`)
     )
+})
+
+test('schema errors are readable and point retired keys to their replacement', () => {
+  assert.throws(
+    () =>
+      parseDocument(
+        'configuration: {generate_install_hints: true}\nprojects: [{github_id: a/b, npm_id: x}]'
+      ),
+    (error: Error) =>
+      error.message.startsWith('Invalid projects file (2 issues):') &&
+      error.message.includes('→ at projects[0]') &&
+      error.message.includes('npm_id: npm packages are discovered') &&
+      error.message.includes(
+        'generate_install_hints: install hints were removed'
+      )
+  )
 })

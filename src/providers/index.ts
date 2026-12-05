@@ -1,30 +1,40 @@
-import { HttpClient, type Dependencies } from '../http.ts'
-import { GitHubProvider, githubDefinition } from './github.ts'
-import { npmDefinition } from './npm.ts'
-import { pypiDefinition } from './pypi.ts'
-import { dockerhubDefinition } from './dockerhub.ts'
-import type { ProviderContext, ProviderDefinitions } from './types.ts'
+import { HttpClient, type Dependencies } from '../shared/http.ts'
+import { DockerHubProvider } from './dockerhub.ts'
+import { GitHubClient } from './github/client.ts'
+import { GitHubProvider } from './github/provider.ts'
+import { NpmProvider } from './npm.ts'
+import type { ProviderContext } from './provider.ts'
+import { PypiProvider } from './pypi.ts'
 
-export const providerDefinitions = [
-  githubDefinition,
-  npmDefinition,
-  pypiDefinition,
-  dockerhubDefinition
-] as const satisfies ProviderDefinitions
+export * from './provider.ts'
+export {
+  DockerHubProvider,
+  GitHubClient,
+  GitHubProvider,
+  NpmProvider,
+  PypiProvider
+}
+
+/** Collection and display order. GitHub runs first: it discovers package IDs. */
+export const providers = [
+  new GitHubProvider(),
+  new PypiProvider(),
+  new NpmProvider(),
+  new DockerHubProvider()
+] as const
 
 export function createProviderContext(
   token: string,
   deps: Dependencies = {},
   now: Date = new Date(),
-  signal?: AbortSignal
+  signal: AbortSignal | undefined = deps.signal
 ): ProviderContext {
-  signal ??= deps.signal
   deps = { ...deps, signal }
   const http = new HttpClient(deps)
   return {
     now,
     http,
-    github: new GitHubProvider(token, deps, undefined, http),
+    github: new GitHubClient(token, deps, undefined, http),
     signal
   }
 }
