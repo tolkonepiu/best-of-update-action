@@ -479,18 +479,15 @@ test('YAML normalizes absent, null and blank names/descriptions without trimming
     )
 })
 
-test('schema errors are readable and point retired keys to their replacement', () => {
+test('schema errors list every issue with its path', () => {
   assert.throws(
     () =>
       parseDocument(
-        'configuration: {generate_install_hints: true}\nprojects: [{github_id: a/b, npm_id: x}]'
+        'configuration: {unknown_option: true}\nprojects: [{github_id: a/b, extra: x}]'
       ),
     (error: Error) =>
       error.message.startsWith('Invalid projects file (2 issues):') &&
-      error.message.includes('→ at projects[0]') &&
-      error.message.includes('npm_id: npm packages are discovered') &&
-      error.message.includes(
-        'generate_install_hints: install hints were removed'
-      )
+      error.message.includes('→ at configuration') &&
+      error.message.includes('→ at projects[0]')
   )
 })

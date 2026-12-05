@@ -37,27 +37,8 @@ function flatten(items: Project[], parentGroup?: string): Project[] {
   })
 }
 
-// Keys removed in earlier major versions, with what to do instead.
-const retiredKeys: Record<string, string> = {
-  npm_id: 'npm packages are discovered from package.json since v4',
-  pypi_id: 'PyPI packages are discovered from pyproject.toml since v4',
-  generate_install_hints: 'install hints were removed in v3'
-}
-
 function documentErrors(error: z.ZodError): string {
-  const retired = new Set(
-    error.issues.flatMap((issue) =>
-      issue.code === 'unrecognized_keys'
-        ? issue.keys.filter((key) => key in retiredKeys)
-        : []
-    )
-  )
-  const hints = [...retired].map((key) => `- ${key}: ${retiredKeys[key]}`)
-  return [
-    `Invalid projects file (${error.issues.length} issues):`,
-    z.prettifyError(error),
-    ...(hints.length ? ['Remove retired keys:', ...hints] : [])
-  ].join('\n')
+  return `Invalid projects file (${error.issues.length} issues):\n${z.prettifyError(error)}`
 }
 
 /** Parses and validates a projects YAML document into a flat project list. */
