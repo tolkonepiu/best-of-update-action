@@ -4,7 +4,9 @@ import { throttling } from '@octokit/plugin-throttling'
 import { z } from 'zod'
 import { schemaDiagnostics } from '../diagnostics.ts'
 import { validUrl } from '../escape.ts'
-import type { Dependencies } from '../http.ts'
+import { HttpClient, type Dependencies } from '../http.ts'
+import { discoverNpm } from './npm.ts'
+import { discoverPypi } from './pypi.ts'
 import { GitHubPacing, type GitHubClock } from './github-pacing.ts'
 import type { Project, ProjectMetadata, ReleaseDownloads } from '../model.ts'
 import {
@@ -93,8 +95,8 @@ const Client = Octokit.plugin(retry, throttling)
 const coreQuery = `query($owner:String!,$repo:String!){
   repository(owner:$owner,name:$repo){
     nameWithOwner description homepageUrl createdAt pushedAt isArchived
-    packageJson:object(expression:"HEAD:package.json"){__typename}
-    pyprojectToml:object(expression:"HEAD:pyproject.toml"){__typename}
+    packageJson:object(expression:"HEAD:package.json"){__typename ... on Blob{text}}
+    pyprojectToml:object(expression:"HEAD:pyproject.toml"){__typename ... on Blob{text}}
     licenseInfo{spdxId}
     stargazers{totalCount} forks{totalCount} watchers{totalCount}
     openIssues:issues(states:OPEN){totalCount} closedIssues:issues(states:CLOSED){totalCount}
@@ -185,13 +187,16 @@ export class GitHubProvider {
   private readonly token: string
   private readonly dependencies: Dependencies
   private readonly pacing: GitHubPacing
+  private readonly http: HttpClient
 
   constructor(
     token: string,
     dependencies: Dependencies = {},
-    clock?: GitHubClock
+    clock?: GitHubClock,
+    http = new HttpClient(dependencies)
   ) {
     this.token = token
+    this.http = http
     this.dependencies = dependencies
     this.pacing = new GitHubPacing(dependencies, clock)
     const onLimit =
@@ -240,7 +245,17 @@ export class GitHubProvider {
       this.cache.set(key, pending)
     }
     try {
-      return this.merge(project, await pending, now)
+      const repository = await pending
+      const p = this.merge(project, repository, now)
+      if (!p.npm_id) {
+        const id = await discoverNpm(repository.packageJson, this.http)
+        if (id) p.npm_id = id
+      }
+      if (!p.pypi_id) {
+        const id = await discoverPypi(repository.pyprojectToml, this.http)
+        if (id) p.pypi_id = id
+      }
+      return p
     } catch (error) {
       if (
         !(error instanceof GitHubNotFoundError) &&
@@ -450,14 +465,6 @@ export class GitHubProvider {
     const metadata = (p.metadata ??= {})
     delete metadata.github_unavailable
     delete metadata.github_block_reason
-    for (const [exists, file, field] of [
-      [r.hasPackageJson, 'package.json', 'npm_id'],
-      [r.hasPyprojectToml, 'pyproject.toml', 'pypi_id']
-    ] as const)
-      if (exists && !p[field])
-        this.dependencies.warn?.(
-          `GitHub repository ${p.github_id} has root ${file} but no ${field}; registry downloads are not collected`
-        )
     p.github_url = `https://github.com/${project.github_id}`
     if (!p.description?.trim() && r.description?.trim())
       p.description = r.description

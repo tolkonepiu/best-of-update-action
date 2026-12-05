@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { defaultConfig, parseDocument } from '../src/config.ts'
-import { projectSchema, yamlDateSchema } from '../src/schemas/project.ts'
+import {
+  createProjectSchemas,
+  projectFieldsSchema,
+  projectSchema,
+  yamlDateSchema
+} from '../src/schemas/project.ts'
 import { createHistoryRecordSchema } from '../src/schemas/history.ts'
 import { providerDefinitions } from '../src/providers/index.ts'
 
@@ -80,7 +85,7 @@ test('homepage links and archived filtering are opt-in boolean options', () => {
   }
 })
 
-test('group IDs normalize once without rewriting package IDs or project names', () => {
+test('group IDs normalize once without rewriting DockerHub IDs or project names', () => {
   const parsed = parseDocument(`
 projects:
   - name: Demo
@@ -90,13 +95,13 @@ projects:
   - name: demo
     github_id: owner/demo
     group_id: MYGROUP
-    npm_id: "@scope/package"
+    dockerhub_id: "Owner/Image"
 `)
   assert.equal(parsed.projects[0].group_id, 'mygroup')
   assert.equal(parsed.projects[1].group_id, 'mygroup')
   assert.equal(parsed.projects[0].name, 'Demo')
   assert.equal(parsed.projects[1].name, 'demo')
-  assert.equal(parsed.projects[1].npm_id, '@scope/package')
+  assert.equal(parsed.projects[1].dockerhub_id, 'Owner/Image')
   assert.throws(
     () =>
       parseDocument(
@@ -116,7 +121,7 @@ projects:
     projects:
       - name: Child
         github_id: Owner/Repo
-        pypi_id: Foo__BAR
+        dockerhub_id: Owner/Image
         projects:
           - name: Grandchild
             github_id: owner/grandchild
@@ -141,7 +146,7 @@ projects:
   )
   assert.ok(parsed.projects.every((p) => !p.projects))
   assert.equal(parsed.projects[1].github_id, 'Owner/Repo')
-  assert.equal(parsed.projects[1].pypi_id, 'Foo__BAR')
+  assert.equal(parsed.projects[1].dockerhub_id, 'Owner/Image')
   assert.ok(text.includes('group_id: MyGroup'))
 })
 
@@ -221,7 +226,6 @@ test('schemas validate recursive records and typed metadata while preserving cus
       {
         name: 'Child',
         github_id: 'owner/child',
-        npm_id: '@scope/pkg',
         updated_at: '2026-12-03',
         metadata: { extra: { value: 1 } }
       }
@@ -300,6 +304,47 @@ test('reject unknown project fields at every nesting level', () => {
       /Unrecognized key/
     )
   }
+})
+
+test('reject manual package IDs in root and nested YAML while retaining internal IDs', () => {
+  for (const field of ['npm_id', 'pypi_id']) {
+    for (const project of [
+      `{github_id: owner/demo, ${field}: package}`,
+      `{github_id: owner/group, group: true, group_id: group, projects: [{github_id: owner/demo, ${field}: package}]}`
+    ]) {
+      assert.throws(
+        () => parseDocument(`projects: [${project}]`),
+        new RegExp(`Unrecognized key.*${field}`)
+      )
+    }
+  }
+  const fields = {
+    github_id: 'owner/demo',
+    npm_id: '@scope/pkg',
+    pypi_id: 'Foo__BAR'
+  }
+  assert.deepEqual(projectFieldsSchema.parse(fields), fields)
+  assert.equal(
+    createProjectSchemas([providerDefinitions[0]]).project.parse({
+      github_id: 'owner/demo'
+    }).github_id,
+    'owner/demo'
+  )
+  const manualMetrics = {
+    github_id: 'owner/demo',
+    npm_url: 'https://example.com/npm',
+    pypi_url: 'https://example.com/pypi',
+    npm_monthly_downloads: 15,
+    pypi_monthly_downloads: 20
+  }
+  assert.deepEqual(
+    parseDocument(JSON.stringify({ projects: [manualMetrics] })).projects[0],
+    {
+      ...manualMetrics,
+      name: 'owner/demo',
+      category: 'others'
+    }
+  )
 })
 
 test('reject GitHub-owned project fields in YAML', () => {

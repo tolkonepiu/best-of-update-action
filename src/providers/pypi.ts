@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { parse } from 'smol-toml'
 import type { HttpClient } from '../http.ts'
 import type { Project } from '../model.ts'
 import { copyProject, monthly } from '../metadata.ts'
@@ -56,17 +57,59 @@ export const pypiDefinition: ProviderDefinition<
 }
 
 const downloadsSchema = z.object({ data: z.object({ last_month: metric }) })
+const pypiName = z
+  .string()
+  .regex(/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/)
+  .refine((name) => name === name.trim())
+const pypiSchema = z.object({ info: z.object({ name: pypiName }) })
+const manifestSchema = z.object({
+  project: z.object({ name: z.unknown().optional() }).optional(),
+  tool: z
+    .object({ poetry: z.object({ name: z.unknown().optional() }).optional() })
+    .optional()
+})
+
+export async function discoverPypi(
+  text: string | undefined,
+  http: HttpClient
+): Promise<string | undefined> {
+  if (!text) return undefined
+  let manifest: unknown
+  try {
+    manifest = parse(text)
+  } catch {
+    return undefined
+  }
+  const parsed = manifestSchema.safeParse(manifest)
+  if (!parsed.success) return undefined
+  const candidate = pypiName.safeParse(
+    parsed.data.project?.name ?? parsed.data.tool?.poetry?.name
+  )
+  if (!candidate.success) return undefined
+  const info = await http.getJson(
+    `https://pypi.org/pypi/${encodeURIComponent(candidate.data)}/json`,
+    pypiSchema
+  )
+  return info && normalizeName(info.info.name) === normalizeName(candidate.data)
+    ? info.info.name
+    : undefined
+}
+
+function normalizeName(id: string): string {
+  return id.toLowerCase().replace(/[-_.]+/g, '-')
+}
 
 async function enrich(project: Project, http: HttpClient): Promise<Project> {
   const id = nonEmptyStringSchema.parse(project.pypi_id)
   const encoded = packageId(id)
   const p = copyProject(project)
   p.pypi_url ||= `https://pypi.org/project/${encoded}`
-  const statsEncoded = packageId(id.toLowerCase().replace(/[-_.]+/g, '-'))
+  const statsEncoded = packageId(normalizeName(id))
   const downloads = await http.getJson(
     `https://pypistats.org/api/packages/${statsEncoded}/recent`,
     downloadsSchema,
-    { minimumIntervalMs: 1000 }
+    // Conservative margin for observed rate limits and window jitter.
+    { minimumIntervalMs: 1100 }
   )
   if (downloads) {
     p.pypi_monthly_downloads = downloads.data.last_month

@@ -55,6 +55,10 @@ export const npmDefinition: ProviderDefinition<
   }
 }
 
+const npmName = z
+  .string()
+  .regex(/^(?:@[\w~-][\w.~-]*\/)?[\w~-][\w.~-]*$/)
+  .refine((name) => name === name.trim())
 const npmSchema = z
   .object({
     name: z.string().optional(),
@@ -64,10 +68,32 @@ const npmSchema = z
   .refine((value) => Object.keys(value).length > 0)
 const downloadsSchema = z.object({ downloads: metric })
 
+export async function discoverNpm(
+  text: string | undefined,
+  http: HttpClient
+): Promise<string | undefined> {
+  if (!text) return undefined
+  let manifest: unknown
+  try {
+    manifest = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  const parsed = z
+    .object({ name: npmName, private: z.unknown().optional() })
+    .safeParse(manifest)
+  if (!parsed.success || parsed.data.private === true) return undefined
+  const id = parsed.data.name
+  const info = await http.getJson(
+    `https://registry.npmjs.org/${encodeURIComponent(id)}`,
+    npmSchema.safeExtend({ name: npmName })
+  )
+  return info?.name === id ? info.name : undefined
+}
+
 async function enrich(project: Project, http: HttpClient): Promise<Project> {
   const id = nonEmptyStringSchema.parse(project.npm_id)
-  if (!/^(?:@[\w~-][\w.~-]*\/)?[\w~-][\w.~-]*$/.test(id))
-    throw new Error('Invalid npm ID')
+  if (!npmName.safeParse(id).success) throw new Error('Invalid npm ID')
   const encoded = encodeURIComponent(id)
   const p = copyProject(project)
   p.npm_url ||= `https://www.npmjs.com/package/${encoded}`

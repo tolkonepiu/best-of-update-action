@@ -21,6 +21,7 @@ import { githubDefinition } from '../src/providers/github.ts'
 import { npmDefinition } from '../src/providers/npm.ts'
 import { pypiDefinition } from '../src/providers/pypi.ts'
 import type { RunOptions } from '../src/runner.ts'
+import { calculateProjectScore } from '../src/projects.ts'
 
 const now = new Date('2026-12-03T12:00:00Z')
 const fixture = `
@@ -42,6 +43,154 @@ projects:
     projectrank: 1
     show: true
 `
+
+for (const mode of ['discovered', 'missing'] as const) {
+  test(`default providers persist only verified root package IDs and metrics: ${mode}`, async (t) => {
+    const root = await workspace(t)
+    const yaml = `
+configuration:
+  min_projectrank: 0
+  min_stars: 0
+  require_license: false
+projects:
+  - github_id: example/package
+`
+    await writeFile(path.join(root, 'projects.yaml'), yaml)
+    const urls: string[] = []
+    t.mock.method(
+      globalThis,
+      'fetch',
+      async (input: unknown, init?: RequestInit) => {
+        const url = new URL(String(input))
+        urls.push(url.href)
+        if (url.hostname !== 'api.github.com') {
+          assert.equal(new Headers(init?.headers).get('authorization'), null)
+          if (mode === 'missing') return new Response(null, { status: 404 })
+          if (url.hostname === 'registry.npmjs.org')
+            return Response.json({ name: '@scope/pkg' })
+          if (url.hostname === 'pypi.org')
+            return Response.json({ info: { name: 'canonical-pypi' } })
+          if (url.hostname === 'api.npmjs.org')
+            return Response.json({ downloads: 30 })
+          if (url.hostname === 'pypistats.org')
+            return Response.json({ data: { last_month: 20 } })
+          assert.fail(`Unexpected request ${url}`)
+        }
+        if (url.pathname === '/graphql')
+          return Response.json({
+            data: {
+              repository: {
+                nameWithOwner: 'example/package',
+                description: 'Package description',
+                homepageUrl: null,
+                createdAt: '2025-01-01T00:00:00Z',
+                pushedAt: null,
+                licenseInfo: null,
+                stargazers: { totalCount: 0 },
+                forks: { totalCount: 0 },
+                watchers: { totalCount: 0 },
+                openIssues: { totalCount: 0 },
+                closedIssues: { totalCount: 0 },
+                pullRequests: { totalCount: 0 },
+                defaultBranchRef: null,
+                releases: { totalCount: 0 },
+                packageJson: {
+                  __typename: 'Blob',
+                  text: '{"name":"@scope/pkg","secret":"raw-manifest"}'
+                },
+                pyprojectToml: {
+                  __typename: 'Blob',
+                  text: '[project]\nname = "Canonical_PyPI"'
+                }
+              }
+            }
+          })
+        if (url.pathname.endsWith('/license'))
+          return Response.json({ html_url: null })
+        if (url.pathname.endsWith('/contributors')) return Response.json([])
+        assert.fail(`Unexpected GitHub request ${url}`)
+      }
+    )
+    const result = await run({ workspace: root, now, token: 'private-token' })
+    const csv = await readFile(path.join(root, result.history_file), 'utf8')
+    const [row] = parseHistory(csv)
+    assert.ok(row)
+    assert.equal(await readFile(path.join(root, 'projects.yaml'), 'utf8'), yaml)
+    assert.doesNotMatch(
+      csv,
+      /raw-manifest|private-token|packageJson|pyprojectToml/
+    )
+    if (mode === 'missing') {
+      assert.equal(row.npm_id, undefined)
+      assert.equal(row.pypi_id, undefined)
+      assert.equal(row.monthly_downloads, undefined)
+      assert.ok(!urls.some((url) => /api\.npmjs|pypistats/.test(url)))
+    } else {
+      assert.equal(row.npm_id, '@scope/pkg')
+      assert.equal(row.pypi_id, 'canonical-pypi')
+      assert.equal(row.npm_monthly_downloads, 30)
+      assert.equal(row.pypi_monthly_downloads, 20)
+      assert.equal(row.monthly_downloads, 50)
+      assert.deepEqual(row.metadata?.monthly_download_sources, {
+        npm: 30,
+        pypi: 20
+      })
+      assert.equal(row.projectrank, Math.round(calculateProjectScore(row, now)))
+      assert.ok(
+        calculateProjectScore(row, now) >
+          calculateProjectScore(
+            {
+              ...row,
+              monthly_downloads: undefined,
+              npm_monthly_downloads: undefined,
+              pypi_monthly_downloads: undefined,
+              metadata: {}
+            },
+            now
+          )
+      )
+      assert.equal(
+        urls.filter((url) => url.startsWith('https://registry.npmjs.org/'))
+          .length,
+        1
+      )
+    }
+  })
+}
+
+for (const field of ['npm_id', 'pypi_id']) {
+  test(`manual ${field} fails before HTTP and leaves published outputs unchanged`, async (t) => {
+    const root = await workspace(t)
+    const yaml = fixture.replace(
+      'github_id: example/visible',
+      `github_id: example/visible\n    ${field}: package`
+    )
+    await writeFile(path.join(root, 'projects.yaml'), yaml)
+    await writeFile(path.join(root, 'README.md'), 'Published README\n')
+    await writeFile(path.join(root, 'latest-changes.md'), 'Published changes\n')
+    t.mock.method(globalThis, 'fetch', async () =>
+      assert.fail('Unexpected HTTP request')
+    )
+    await assert.rejects(
+      run({ workspace: root, now, token: 'private-token' }),
+      new RegExp(`Unrecognized key.*${field}`)
+    )
+    assert.equal(await readFile(path.join(root, 'projects.yaml'), 'utf8'), yaml)
+    assert.equal(
+      await readFile(path.join(root, 'README.md'), 'utf8'),
+      'Published README\n'
+    )
+    assert.equal(
+      await readFile(path.join(root, 'latest-changes.md'), 'utf8'),
+      'Published changes\n'
+    )
+    assert.deepEqual((await readdir(root)).sort(), [
+      'README.md',
+      'latest-changes.md',
+      'projects.yaml'
+    ])
+  })
+}
 
 async function workspace(t: {
   after: (callback: () => Promise<void>) => void
@@ -238,7 +387,6 @@ for (const [status, withHistory] of [
         `
   - name: unavailable
     github_id: example/unavailable
-    npm_id: unavailable-package
     description: Manual description
     projectrank: 99
     show: true
@@ -271,7 +419,12 @@ for (const [status, withHistory] of [
             : project
         calls.push('github')
         return available
-          ? { ...project, star_count: 123, commit_count: 45 }
+          ? {
+              ...project,
+              star_count: 123,
+              commit_count: 45,
+              npm_id: 'unavailable-package'
+            }
           : {
               ...project,
               metadata: {
@@ -299,7 +452,7 @@ for (const [status, withHistory] of [
       }
     ]
     const result = await run({ workspace: root, now, providers })
-    assert.deepEqual(calls, ['github', 'npm'])
+    assert.deepEqual(calls, ['github'])
     assert.equal(result.project_count, 1)
     for (const file of [
       result.output_file,
@@ -337,8 +490,9 @@ for (const [status, withHistory] of [
     assert.equal(row.projectrank_placing, undefined)
     assert.equal(row.star_count, undefined)
     assert.equal(row.commit_count, undefined)
-    assert.equal(row.monthly_downloads, 23)
-    assert.equal(row.npm_monthly_downloads, 23)
+    assert.equal(row.npm_id, undefined)
+    assert.equal(row.monthly_downloads, undefined)
+    assert.equal(row.npm_monthly_downloads, undefined)
     assert.equal(row.show, false)
 
     available = true
@@ -354,6 +508,8 @@ for (const [status, withHistory] of [
     assert.equal(fresh.star_count, 123)
     assert.equal(fresh.commit_count, 45)
     assert.equal(fresh.monthly_downloads, 23)
+    assert.equal(fresh.npm_id, 'unavailable-package')
+    assert.deepEqual(calls, ['github', 'github', 'npm'])
     assert.equal(fresh.show, true)
     assert.equal(fresh.trending, undefined)
     assert.ok(
@@ -797,7 +953,6 @@ configuration:
 projects:
   - name: composed
     github_id: example/composed
-    npm_id: example-package
 `
   )
   const calls: string[] = []
@@ -821,7 +976,11 @@ projects:
           sharedHttp = context.http
           sharedGithub = context.github
           calls.push('github')
-          return { ...project, homepage: 'https://github.com/example/composed' }
+          return {
+            ...project,
+            npm_id: 'example-package',
+            homepage: 'https://github.com/example/composed'
+          }
         }
       },
       {
@@ -909,13 +1068,6 @@ test('a fatal provider error stops workers from starting more projects', async (
 
 test('a recovered registry 429 publishes fresh metrics, not values from history', async (t) => {
   const root = await workspace(t)
-  await writeFile(
-    path.join(root, 'projects.yaml'),
-    fixture.replaceAll(
-      /    github_id: example\/([^\n]+)/g,
-      '    github_id: example/$1\n    npm_id: $1'
-    )
-  )
   await mkdir(path.join(root, 'history'))
   await writeFile(
     path.join(root, 'history/2026-12-02_projects.csv'),
@@ -939,6 +1091,7 @@ test('a recovered registry 429 publishes fresh metrics, not values from history'
     workspace: root,
     now,
     providers: [
+      provider(async (project) => ({ ...project, npm_id: project.name })),
       {
         ...npmDefinition,
         enrich: async (project) => {
@@ -965,13 +1118,6 @@ test('a recovered registry 429 publishes fresh metrics, not values from history'
 
 test('an exhausted registry 429 preserves outputs and names the project and provider', async (t) => {
   const root = await workspace(t)
-  await writeFile(
-    path.join(root, 'projects.yaml'),
-    fixture.replaceAll(
-      /    github_id: example\/([^\n]+)/g,
-      '    github_id: example/$1\n    npm_id: $1'
-    )
-  )
   await writeFile(path.join(root, 'README.md'), 'Published README\n')
   await writeFile(path.join(root, 'latest-changes.md'), 'Published changes\n')
   const http = new HttpClient({
@@ -986,6 +1132,7 @@ test('an exhausted registry 429 preserves outputs and names the project and prov
       workspace: root,
       now,
       providers: [
+        provider(async (project) => ({ ...project, npm_id: project.name })),
         {
           ...npmDefinition,
           enrich: async (project) => {

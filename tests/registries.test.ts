@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
+import { syncBuiltinESMExports } from 'node:module'
+import { setImmediate } from 'node:timers/promises'
 import {
   createProviderContext,
   providerDefinitions
@@ -8,6 +10,7 @@ import type { Dependencies } from '../src/http.ts'
 import type { Project } from '../src/model.ts'
 import { defaultConfig } from '../src/config.ts'
 import { renderList } from '../src/render.ts'
+import { pypiDefinition } from '../src/providers/pypi.ts'
 
 async function enrichPackages(
   project: Project,
@@ -27,6 +30,22 @@ async function enrichPackages(
 }
 
 const now = new Date('2026-12-03T00:00:00Z')
+function virtualTime(t: TestContext) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: now.getTime() })
+  syncBuiltinESMExports()
+  t.mock.method(performance, 'now', () => Date.now())
+  t.after(() => {
+    t.mock.timers.reset()
+    syncBuiltinESMExports()
+  })
+}
+
+async function tick(t: TestContext, ms: number) {
+  await setImmediate()
+  t.mock.timers.tick(ms)
+  await setImmediate()
+}
+
 test('definitions expose deterministic collection order and shared ID selection', () => {
   const providers = providerDefinitions
   assert.deepEqual(
@@ -313,9 +332,10 @@ test('optional 404 warns without erasing measured/manual data', async () => {
   assert.equal(warnings.length, 2)
 })
 
-test('429 bounded retries respect Retry-After then fail closed', async () => {
+test('429 bounded retries respect Retry-After then fail closed', async (t) => {
+  virtualTime(t)
   let calls = 0
-  await assert.rejects(
+  const rejected = assert.rejects(
     enrichPackages(
       { github_id: 'example/test', name: 'test', npm_id: 'test' },
       now,
@@ -332,11 +352,14 @@ test('429 bounded retries respect Retry-After then fail closed', async () => {
     ),
     /429/
   )
+  await tick(t, 1000)
+  await rejected
   assert.equal(calls, 2)
 })
 
 for (const registry of ['npm', 'pypi']) {
-  test(`${registry} 429 recovery uses fresh metrics instead of zero or old values`, async () => {
+  test(`${registry} 429 recovery uses fresh metrics instead of zero or old values`, async (t) => {
+    virtualTime(t)
     const attempts = new Map<string, number>()
     const project: Project = {
       github_id: 'example/test',
@@ -345,7 +368,7 @@ for (const registry of ['npm', 'pypi']) {
     }
     if (registry === 'npm') project.npm_id = 'test'
     if (registry === 'pypi') project.pypi_id = 'test'
-    const result = await enrichPackages(project, now, {
+    const pending = enrichPackages(project, now, {
       fetch: async (input) => {
         const url = String(input)
         const attempt = (attempts.get(url) ?? 0) + 1
@@ -353,7 +376,11 @@ for (const registry of ['npm', 'pypi']) {
         if (attempt === 1)
           return new Response(null, {
             status: 429,
-            headers: { 'retry-after': '0' }
+            headers: {
+              'retry-after': '0',
+              'x-ratelimit-remaining': '0',
+              'x-ratelimit-reset': String(Date.now() / 1000 + 2)
+            }
           })
         if (url.includes('pypistats'))
           return Response.json({ data: { last_month: 20 } })
@@ -361,10 +388,84 @@ for (const registry of ['npm', 'pypi']) {
         return Response.json({ name: 'test' })
       }
     })
+    await tick(t, 2000)
+    if (registry === 'npm') await tick(t, 2000)
+    const result = await pending
     assert.equal(result.monthly_downloads, 25)
     assert.ok([...attempts.values()].every((attempt) => attempt === 2))
   })
 }
+
+test('PyPI Stats recovery and consecutive packages retain per-attempt pacing', async (t) => {
+  virtualTime(t)
+  const starts: number[] = []
+  const context = createProviderContext(
+    '',
+    {
+      fetch: async () => {
+        starts.push(Date.now())
+        return starts.length === 1
+          ? new Response(null, { status: 429, headers: { 'retry-after': '0' } })
+          : Response.json({ data: { last_month: 20 } })
+      }
+    },
+    now
+  )
+  assert.ok(pypiDefinition.enrich)
+  const first = pypiDefinition.enrich(
+    { github_id: 'example/first', pypi_id: 'first', monthly_downloads: 999 },
+    context
+  )
+  const second = pypiDefinition.enrich(
+    { github_id: 'example/second', pypi_id: 'second' },
+    context
+  )
+  await tick(t, 1000)
+  assert.equal(starts.length, 1)
+  await tick(t, 100)
+  await tick(t, 1100)
+  const results = await Promise.all([first, second])
+  assert.deepEqual(
+    starts.map((start) => start - starts[0]),
+    [0, 1100, 2200]
+  )
+  assert.deepEqual(
+    results.map((project) => project.pypi_monthly_downloads),
+    [20, 20]
+  )
+  assert.equal(results[1].monthly_downloads, 20)
+})
+
+test('PyPI Stats exhausted retries stay fatal instead of publishing zero', async (t) => {
+  virtualTime(t)
+  let calls = 0
+  const rejected = assert.rejects(
+    enrichPackages(
+      {
+        github_id: 'example/test',
+        pypi_id: 'test',
+        pypi_monthly_downloads: 99
+      },
+      now,
+      {
+        fetch: async () => {
+          calls++
+          return new Response(null, {
+            status: 429,
+            headers: { 'retry-after': '0' }
+          })
+        }
+      }
+    ),
+    /Metadata HTTP 429/
+  )
+  await tick(t, 1000)
+  assert.equal(calls, 1)
+  await tick(t, 100)
+  await tick(t, 2000)
+  await rejected
+  assert.equal(calls, 3)
+})
 
 test('registry timeout propagates and arbitrary URLs are rejected before request', async () => {
   await assert.rejects(
@@ -440,6 +541,23 @@ test('HTTP 200 null, array, garbage and invalid download metrics fail closed', a
       /Invalid registry/
     )
   }
+})
+
+test('explicit npm IDs keep accepting registry metadata without a name', async () => {
+  const result = await enrichPackages(
+    { github_id: 'example/test', npm_id: 'test' },
+    now,
+    {
+      fetch: async (input) =>
+        Response.json(
+          String(input).includes('/downloads/')
+            ? { downloads: 12 }
+            : { 'dist-tags': {} }
+        )
+    }
+  )
+  assert.equal(result.npm_id, 'test')
+  assert.equal(result.npm_monthly_downloads, 12)
 })
 
 test('npm validates consumed timestamps and ignores versions and descriptions', async () => {
@@ -543,7 +661,10 @@ test('npm IDs that are not valid package names are rejected before any request',
     'a"b',
     'a b',
     '@scope/a/b',
-    '.hidden'
+    '.hidden',
+    'package\n',
+    'package\r',
+    'package\r\n'
   ]) {
     let calls = 0
     await assert.rejects(

@@ -1,6 +1,6 @@
 {
   "name": "best-of-update-action",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "description": "Generate best-of lists and history in a single TypeScript GitHub Action",
   "private": true,
   "type": "module",
@@ -18,13 +18,14 @@
   },
   "dependencies": {
     "@actions/core": "3.0.1",
-    "@octokit/rest": "22.0.1",
     "@octokit/plugin-retry": "8.1.1",
     "@octokit/plugin-throttling": "11.0.5",
+    "@octokit/rest": "22.0.1",
     "csv-parse": "7.0.3",
     "csv-stringify": "6.9.0",
     "p-queue": "10.0.0",
     "semver": "7.8.6",
+    "smol-toml": "1.9.1",
     "spdx-expression-parse": "5.0.0",
     "spdx-license-ids": "3.0.24",
     "yaml": "2.9.1",
