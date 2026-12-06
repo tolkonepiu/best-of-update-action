@@ -277,11 +277,34 @@ test('changes flatten eligible grouped children only, cap directions, skip >10, 
   assert.equal(changes.added[0]!.new_addition, true)
 })
 
-test('history requires a GitHub ID and defaults the display name to it', () => {
+test('history defaults the display name to the GitHub ID', () => {
   assert.deepEqual(parseHistory('github_id\nOwner/Repo\n'), [
     { github_id: 'Owner/Repo', name: 'Owner/Repo' }
   ])
-  assert.throws(() => parseHistory('name\nNo repository\n'), /github_id/)
+})
+
+test('history skips rows without a GitHub ID regardless of the GitLab ID', () => {
+  const csv =
+    'github_id,gitlab_id,projectrank\n' +
+    'lf-/nix-doc,,10\n' +
+    ',owner/gitlab-only,20\n' +
+    ',,25\n' +
+    'lf-/nix-otel,owner/mirror,30\n'
+  assert.deepEqual(parseHistory(csv), [
+    { github_id: 'lf-/nix-doc', name: 'lf-/nix-doc', projectrank: 10 },
+    { github_id: 'lf-/nix-otel', name: 'lf-/nix-otel', projectrank: 30 }
+  ])
+  assert.deepEqual(parseHistory('name\nNo GitHub column\n'), [])
+  assert.deepEqual(parseHistory('github_id,name\n,No GitHub ID\n'), [])
+})
+
+test('legacy history rejects nonempty invalid GitHub IDs even with a GitLab ID', () => {
+  for (const id of ['owner/repo/extra', 'https://github.com/owner/repo', ' ']) {
+    assert.throws(
+      () => parseHistory(`github_id,gitlab_id\n${id},owner/mirror\n`),
+      /github_id/
+    )
+  }
 })
 
 test('changes match either previous GitHub ID column, regardless of name or case', () => {

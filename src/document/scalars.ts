@@ -18,7 +18,7 @@ export const nonNegativeNumberSchema = z.number().nonnegative()
 export const githubIdSchema = nonEmptyStringSchema.refine((id) => {
   const [owner, repo] = id.split('/')
   return (
-    /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?\/[a-zA-Z0-9_.-]+$/.test(id) &&
+    /^[a-zA-Z0-9][a-zA-Z0-9-]*\/[a-zA-Z0-9_.-]+$/.test(id) &&
     owner.length <= 39 &&
     !owner.includes('--') &&
     repo !== '.' &&
