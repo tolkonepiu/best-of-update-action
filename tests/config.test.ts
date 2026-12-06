@@ -185,6 +185,18 @@ projects:
   assert.equal(parsed.projects[3].show, undefined)
 })
 
+test('projects YAML allows trailing hyphens in GitHub owners', () => {
+  const { projects } = parseDocument(`
+projects:
+  - github_id: lf-/nix-doc
+  - github_id: lf-/nix-otel
+`)
+  assert.deepEqual(
+    projects.map(({ github_id }) => github_id),
+    ['lf-/nix-doc', 'lf-/nix-otel']
+  )
+})
+
 test('reject invalid YAML, roots, config and scalar types', () => {
   for (const text of [
     'projects: [',
@@ -208,6 +220,9 @@ test('reject invalid YAML, roots, config and scalar types', () => {
     'projects: [{github_id: owner/repo, created_at: 2026-02-30}]',
     'projects: [{github_id: owner/repo, updated_at: yesterday}]',
     'projects: [{name: demo, github_id: https://github.com/a/b}]',
+    'projects: [{name: demo, gitlab_id: owner/demo}]',
+    'projects: [{github_id: -owner/demo}]',
+    'projects: [{github_id: owner--/demo}]',
     'projects: [{name: demo, github_id: a/b/c}]',
     'projects: [{name: demo, github_id: a/..}]',
     'projects: [{github_id: owner/repo, updated_github_id: a/b/c}]'

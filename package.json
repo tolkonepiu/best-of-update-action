@@ -1,6 +1,6 @@
 {
   "name": "best-of-update-action",
-  "version": "4.0.1",
+  "version": "4.0.2",
   "description": "GitHub Action that builds ranked best-of lists with change digests and CSV history from GitHub, npm, PyPI and Docker Hub metadata",
   "private": true,
   "type": "module",

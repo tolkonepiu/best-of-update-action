@@ -14,7 +14,8 @@ export function parseHistory(csv: string): Project[] {
       skip_empty_lines: true
     })
   )
-  return records.map((record) => {
+  const githubRecords = records.filter(({ github_id }) => github_id)
+  return githubRecords.map((record) => {
     const project: Project = historyRecordSchema.parse(
       Object.fromEntries(
         Object.entries(record).filter(([, value]) => value !== '')
