@@ -14,7 +14,7 @@ const fileObject = z
 
 export const coreQuery = `query($owner:String!,$repo:String!){
   repository(owner:$owner,name:$repo){
-    nameWithOwner description homepageUrl createdAt pushedAt isArchived
+    id nameWithOwner description homepageUrl createdAt pushedAt isArchived
     packageJson:object(expression:"HEAD:package.json"){__typename ... on Blob{text}}
     pyprojectToml:object(expression:"HEAD:pyproject.toml"){__typename ... on Blob{text}}
     licenseInfo{spdxId}
@@ -29,6 +29,7 @@ export const coreQuery = `query($owner:String!,$repo:String!){
 export const coreGraphqlSchema = z.object({
   data: z.object({
     repository: z.object({
+      id: z.string().trim().min(1),
       nameWithOwner: z.string().nullish(),
       description: z.string().nullable(),
       homepageUrl: z.string().nullable(),

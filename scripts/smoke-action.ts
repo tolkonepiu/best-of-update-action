@@ -28,6 +28,7 @@ projects:
   )
   const timestamp = new Date().toISOString()
   const repository = {
+    id: 'R_visible',
     name: 'visible',
     nameWithOwner: 'example/visible',
     description: 'Source action GitHub fixture',
@@ -59,6 +60,7 @@ projects:
         const excluded = body.variables.repo === 'excluded';
         return Response.json({data:{repository: excluded ? {
           ...repository,
+          id: 'R_excluded',
           nameWithOwner: 'example/excluded',
           stargazers: {totalCount: 0}
         } : repository}});

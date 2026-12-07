@@ -20,6 +20,7 @@ const overflow =
 const committedDate = '2026-11-25T00:00:00Z'
 function repository(extra: Record<string, unknown> = {}) {
   return {
+    id: 'R_repo',
     name: 'repo',
     nameWithOwner: 'owner/repo',
     description: 'Repository description',
@@ -124,7 +125,7 @@ function fixture(
     throw new Error(`Unexpected fixture request ${url.pathname}`)
   }
 }
-function provider(deps: Dependencies = {}) {
+function provider(deps: Dependencies = {}, previous: readonly Project[] = []) {
   let time = 0
   return new GitHubClient(
     'private-token',
@@ -135,7 +136,9 @@ function provider(deps: Dependencies = {}) {
         signal?.throwIfAborted()
         time += ms
       }
-    }
+    },
+    undefined,
+    previous
   )
 }
 
@@ -373,6 +376,9 @@ test('blank, partial, malformed and unknown mixed GraphQL envelopes fail closed 
 
 test('selected remote numeric, dates, nested objects and arrays stay strict', async () => {
   for (const extra of [
+    { id: undefined },
+    { id: '' },
+    { id: ' ' },
     { watchers: { totalCount: '2' } },
     { createdAt: '{}' },
     { pushedAt: 'bad' },
@@ -990,32 +996,46 @@ test('contributors use exactly one per_page=1 anon request; last-page count, zer
       calls.filter((call) => call.includes('/contributors')).length,
       1
     )
+    assert.ok(!calls.some((call) => call.includes('/commits?per_page=100')))
   }
 })
 
 test('only exact observed contributor-overflow 403 becomes unknown; generic, quota, mixed and malformed remain fatal', async () => {
   const warnings: string[] = []
+  const calls: string[] = []
   const result = await provider({
     warn: (message) => warnings.push(message),
     fetch: fixture({
-      handle: (url) =>
-        url.pathname.endsWith('/contributors')
-          ? Response.json({ message: overflow }, { status: 403 })
-          : undefined
+      calls,
+      handle: (url) => {
+        if (url.pathname.endsWith('/contributors'))
+          return Response.json({ message: overflow }, { status: 403 })
+        return undefined
+      }
     })
   }).enrich(project, now)
   assert.equal(result.contributor_count, undefined)
+  assert.deepEqual(result.metadata?.github_contributors_overflow, {
+    repository_id: 'R_repo',
+    checked_at: now.toISOString()
+  })
   assert.equal(result.metadata?.github_unavailable, undefined)
-  assert.match(warnings[0], /contributor list too large/)
+  assert.match(
+    warnings[0],
+    /contributor list too large.*recording the GitHub limit/
+  )
+  assert.ok(!calls.some((call) => call.includes('/commits?per_page=100')))
   for (const [status, body, headers] of [
     [403, { message: 'Forbidden' }, {}],
     [429, { message: overflow }, {}],
     [403, { message: overflow, errors: [{ type: 'FORBIDDEN' }] }, {}],
     [403, { message: `${overflow} extra` }, {}]
-  ] as const)
+  ] as const) {
+    const calls: string[] = []
     await assert.rejects(
       provider({
         fetch: fixture({
+          calls,
           handle: (url) =>
             url.pathname.endsWith('/contributors')
               ? Response.json(body, { status, headers })
@@ -1024,6 +1044,8 @@ test('only exact observed contributor-overflow 403 becomes unknown; generic, quo
       }).enrich(project, now),
       /GitHub/
     )
+    assert.ok(!calls.some((call) => call.includes('/commits?per_page=100')))
+  }
   for (const body of [{}, [null], ['bad']])
     await assert.rejects(
       provider({
@@ -1038,12 +1060,77 @@ test('only exact observed contributor-overflow 403 becomes unknown; generic, quo
     )
 })
 
+test('only prior-history overflow with matching node ID and a nonfuture age under 30 days skips contributors', async () => {
+  const observation = { repository_id: 'R_repo', checked_at: now.toISOString() }
+  for (const [repositoryId, offset, expected] of [
+    ['R_repo', 1, 0],
+    ['R_recreated', 1, 1],
+    ['R_repo', -1, 1],
+    ['R_repo', 30 * 86_400_000, 1]
+  ] as const) {
+    const calls: string[] = []
+    const result = await provider(
+      {
+        fetch: fixture({
+          calls,
+          repo: repository({
+            id: repositoryId,
+            nameWithOwner: 'renamed/repo',
+            defaultBranchRef: null
+          })
+        })
+      },
+      [
+        {
+          ...project,
+          contributor_count: 999,
+          metadata: { github_contributors_overflow: observation }
+        }
+      ]
+    ).enrich(
+      { ...project, contributor_count: 7 },
+      new Date(now.getTime() + offset)
+    )
+    assert.equal(
+      calls.filter((call) => call.includes('/contributors')).length,
+      expected
+    )
+    assert.equal(result.contributor_count, 7)
+    assert.deepEqual(
+      result.metadata?.github_contributors_overflow,
+      expected ? undefined : observation
+    )
+    assert.ok(
+      calls.some((call) => call.startsWith('/repos/renamed/repo/license'))
+    )
+  }
+  const calls: string[] = []
+  const yamlState = {
+    ...project,
+    metadata: { github_contributors_overflow: observation }
+  }
+  const result = await provider({ fetch: fixture({ calls }) }).enrich(
+    yamlState,
+    now
+  )
+  assert.equal(result.contributor_count, 2)
+  assert.equal(result.metadata?.github_contributors_overflow, undefined)
+  assert.ok(calls.some((call) => call.includes('/contributors')))
+})
+
 test('exact GraphQL NOT_FOUND is cached as copied unavailable state with no tails; next collector can recover', async () => {
   let calls = 0
   const input = {
     ...project,
     star_count: 7,
-    metadata: { github_block_reason: 'dmca' as const, commercial: true }
+    metadata: {
+      github_block_reason: 'dmca' as const,
+      github_contributors_overflow: {
+        repository_id: 'R_repo',
+        checked_at: now.toISOString()
+      },
+      commercial: true
+    }
   }
   const source = provider({
     fetch: async () => {
@@ -1057,6 +1144,7 @@ test('exact GraphQL NOT_FOUND is cached as copied unavailable state with no tail
   const result = await source.enrich(input, now)
   assert.equal(result.metadata?.github_unavailable, 'not_found')
   assert.equal(result.metadata?.github_block_reason, undefined)
+  assert.equal(result.metadata?.github_contributors_overflow, undefined)
   assert.equal(result.star_count, 7)
   assert.equal(result.github_url, undefined)
   assert.equal(result.commit_count, undefined)

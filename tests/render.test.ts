@@ -770,6 +770,7 @@ test('provider metric data is escaped without changing literal parentheses', () 
             value: 1,
             suffix: ' [link](javascript:evil)\n(total)'
           },
+          { kind: 'text' as const, value: '<b>[unsafe](url)</b>' },
           { kind: 'date' as const, value: '<script>\nX' }
         ]
       }),
@@ -787,8 +788,29 @@ test('provider metric data is escaped without changing literal parentheses', () 
   assert.ok(output.includes('&lt;img src=x&gt;'))
   assert.ok(output.includes('\\[link\\](javascript:evil) (total)'))
   assert.ok(output.includes('&lt;script&gt; X'))
+  assert.ok(output.includes('&lt;b&gt;\\[unsafe\\](url)&lt;/b&gt;'))
   assert.ok(!output.includes('<img src=x>'))
   assert.ok(!output.includes('[link](javascript:evil)'))
+})
+
+test('GitHub contributor overflow replaces the numeric metric', () => {
+  const project: Project = {
+    name: 'Tool',
+    github_id: 'owner/repo',
+    category: 'tools',
+    contributor_count: 350,
+    metadata: {
+      github_contributors_overflow: {
+        repository_id: 'R_kgDOExample',
+        checked_at: '2026-12-02T00:00:00.000Z'
+      }
+    }
+  }
+  const output = renderList(document(), [project], { now })
+  assert.ok(
+    output.includes('[GitHub](https://github.com/owner/repo) (👨‍💻 A lot)')
+  )
+  assert.ok(!output.includes('👨‍💻 350'))
 })
 
 test('changes render compact rows with license and links in all sections', () => {

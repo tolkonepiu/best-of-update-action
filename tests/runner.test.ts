@@ -83,6 +83,7 @@ projects:
           return Response.json({
             data: {
               repository: {
+                id: 'R_package',
                 nameWithOwner: 'example/package',
                 description: 'Package description',
                 homepageUrl: null,
@@ -160,6 +161,105 @@ projects:
     }
   })
 }
+
+test('CSV overflow history skips only contributors until day 30, refreshes observation, then clears on success', async (t) => {
+  const root = await workspace(t)
+  await writeFile(
+    path.join(root, 'projects.yaml'),
+    `
+configuration:
+  min_projectrank: 0
+  min_stars: 0
+  require_license: false
+projects:
+  - github_id: example/repo
+`
+  )
+  let exact = false
+  const calls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (input: unknown) => {
+    const url = new URL(String(input))
+    calls.push(url.pathname)
+    if (url.pathname === '/graphql')
+      return Response.json({
+        data: {
+          repository: {
+            id: 'R_overflow',
+            nameWithOwner: 'example/repo',
+            description: 'Repository',
+            homepageUrl: null,
+            createdAt: '2025-01-01T00:00:00Z',
+            pushedAt: null,
+            licenseInfo: null,
+            stargazers: { totalCount: 0 },
+            forks: { totalCount: 0 },
+            watchers: { totalCount: 0 },
+            openIssues: { totalCount: 0 },
+            closedIssues: { totalCount: 0 },
+            pullRequests: { totalCount: 0 },
+            defaultBranchRef: {
+              target: { committedDate: '2026-12-01T00:00:00Z' }
+            },
+            releases: { totalCount: 1 }
+          }
+        }
+      })
+    if (url.pathname.endsWith('/license'))
+      return Response.json({ html_url: null })
+    if (url.pathname.endsWith('/contributors'))
+      return exact
+        ? Response.json([{}])
+        : Response.json(
+            {
+              message:
+                'The history or contributor list is too large to list contributors for this repository via the API.'
+            },
+            { status: 403 }
+          )
+    if (url.pathname.endsWith('/commits') || url.pathname.endsWith('/releases'))
+      return Response.json([])
+    assert.fail(`Unexpected request ${url}`)
+  })
+  for (const [day, checkedDay, contributors] of [
+    [0, 0, 1],
+    [29, 0, 0],
+    [30, 30, 1],
+    [60, undefined, 1]
+  ] as const) {
+    calls.length = 0
+    exact = day === 60
+    const date = new Date(now.getTime() + day * 86_400_000)
+    const result = await run({
+      workspace: root,
+      now: date,
+      token: 'private-token'
+    })
+    const [row] = parseHistory(
+      await readFile(path.join(root, result.history_file), 'utf8')
+    )
+    assert.ok(row)
+    assert.deepEqual(
+      row.metadata?.github_contributors_overflow,
+      checkedDay === undefined
+        ? undefined
+        : {
+            repository_id: 'R_overflow',
+            checked_at: new Date(
+              now.getTime() + checkedDay * 86_400_000
+            ).toISOString()
+          }
+    )
+    assert.equal(row.contributor_count, exact ? 1 : undefined)
+    assert.equal(
+      calls.filter((call) => call.endsWith('/contributors')).length,
+      contributors
+    )
+    assert.equal(calls.filter((call) => call === '/graphql').length, 1)
+    assert.equal(calls.filter((call) => call.endsWith('/commits')).length, 2)
+    for (const route of ['/license', '/releases'])
+      assert.equal(calls.filter((call) => call.endsWith(route)).length, 1)
+  }
+})
 
 for (const field of ['npm_id', 'pypi_id']) {
   test(`manual ${field} fails before HTTP and leaves published outputs unchanged`, async (t) => {
