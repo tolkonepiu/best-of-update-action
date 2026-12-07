@@ -21,7 +21,7 @@ export class GitHubProvider extends Provider {
       url: p.github_url,
       metrics: [
         p.metadata?.github_contributors_overflow
-          ? { kind: 'text', value: '👨‍💻 Over limit' }
+          ? { kind: 'text', value: '👨‍💻 A lot' }
           : { kind: 'number', icon: '👨‍💻', value: p.contributor_count },
         { kind: 'number', icon: '🔀', value: p.fork_count },
         { kind: 'number', icon: '📥', value: p.github_release_downloads },

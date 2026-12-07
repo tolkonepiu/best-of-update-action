@@ -145,14 +145,6 @@ Quality bonuses, one point each:
 
 Registry downloads add up npm, PyPI and Docker Hub. If a project has no
 registry data, adoption falls back to `0.5·L(monthly GitHub release downloads)`.
-
-If GitHub refuses to list contributors because the history or list is too
-large, the list shows `👨‍💻 Over limit` rather than a count and awards the
-configured maximum community score (except for monorepos). When CSV history
-is enabled, the action records when it saw the refusal and skips the
-contributor-list request for 30 days. It does not sample commits to estimate
-a count.
-
 A group's children are added to the group before it is scored.
 
 Every weight and both caps can be changed with `projectrank_popularity_weight`,

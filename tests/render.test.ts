@@ -808,7 +808,7 @@ test('GitHub contributor overflow replaces the numeric metric', () => {
   }
   const output = renderList(document(), [project], { now })
   assert.ok(
-    output.includes('[GitHub](https://github.com/owner/repo) (👨‍💻 Over limit)')
+    output.includes('[GitHub](https://github.com/owner/repo) (👨‍💻 A lot)')
   )
   assert.ok(!output.includes('👨‍💻 350'))
 })
