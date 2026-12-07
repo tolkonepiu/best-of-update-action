@@ -11,7 +11,7 @@ export interface Dependencies {
   signal?: AbortSignal
 }
 
-// Server-requested waits beyond this fail the run instead of stalling it.
+// Cap local backoff, but fail rather than retry before a longer server wait.
 const MAX_RETRY_WAIT_MS = 60_000
 
 export function boundedFetch(deps: Dependencies = {}): typeof fetch {
@@ -116,7 +116,7 @@ export class HttpClient {
     host: string,
     state: OriginState
   ): Promise<unknown> {
-    const { retries = 2, signal, warn } = this.dependencies
+    const { retries = 10, signal, warn } = this.dependencies
     for (let attempt = 0; ; attempt++) {
       signal?.throwIfAborted()
       while (performance.now() < state.nextEligibleAt) {
@@ -154,7 +154,8 @@ export class HttpClient {
           )
         }
       }
-      const wait = Math.max(retryWait(response) ?? 0, 1000 * 2 ** attempt)
+      const backoff = Math.min(1000 * 2 ** attempt, MAX_RETRY_WAIT_MS)
+      const wait = Math.max(retryWait(response) ?? 0, backoff)
       if (
         (response.status !== 429 && response.status < 500) ||
         attempt >= retries ||

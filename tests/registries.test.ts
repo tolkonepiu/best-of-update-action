@@ -431,7 +431,7 @@ test('PyPI Stats recovery and consecutive packages retain per-attempt pacing', a
   assert.equal(results[1].monthly_downloads, 20)
 })
 
-test('PyPI Stats exhausted retries stay fatal instead of publishing zero', async (t) => {
+test('PyPI Stats exhausts ten retries with capped backoff and stays fatal', async (t) => {
   virtualTime(t)
   let calls = 0
   const rejected = assert.rejects(
@@ -457,9 +457,12 @@ test('PyPI Stats exhausted retries stay fatal instead of publishing zero', async
   await tick(t, 1000)
   assert.equal(calls, 1)
   await tick(t, 100)
-  await tick(t, 2000)
+  assert.equal(calls, 2)
+  for (const [i, seconds] of [2, 4, 8, 16, 32, 60, 60, 60, 60].entries()) {
+    await tick(t, seconds * 1000)
+    assert.equal(calls, i + 3)
+  }
   await rejected
-  assert.equal(calls, 3)
 })
 
 test('registry timeout propagates and arbitrary URLs are rejected before request', async () => {
