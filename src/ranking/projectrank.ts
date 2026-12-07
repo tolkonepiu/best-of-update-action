@@ -58,10 +58,12 @@ export function calculateProjectScore(
   )
   const community = project.monorepo
     ? 0
-    : Math.min(
-        config.projectrank_community_cap,
-        0.5 * log(project.contributor_count)
-      )
+    : project.metadata?.github_contributors_overflow
+      ? config.projectrank_community_cap
+      : Math.min(
+          config.projectrank_community_cap,
+          0.5 * log(project.contributor_count)
+        )
   const recent = (value: string | undefined, months: number) =>
     !!value &&
     Date.parse(value) <= now.getTime() &&

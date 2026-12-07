@@ -136,6 +136,21 @@ test('unknown and measured zero metrics have no penalties; activity and monorepo
   )
 })
 
+test('GitHub contributor overflow grants the configured community maximum without a count', () => {
+  const project: Project = {
+    github_id: 'example/overflow',
+    metadata: {
+      github_contributors_overflow: {
+        repository_id: 'R_example',
+        checked_at: now.toISOString()
+      }
+    }
+  }
+  const custom = { ...config, projectrank_community_cap: 5 }
+  assert.equal(calculateProjectScore(project, now, custom), 0.645 * 5)
+  assert.equal(calculateProjectScore({ ...project, monorepo: true }, now), 0)
+})
+
 test('adoption counts registry sources once, excludes GitHub when a registry is known, and retains dependents', () => {
   const score = (project: Partial<Project>) =>
     calculateProjectScore(

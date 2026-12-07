@@ -41,6 +41,12 @@ function metadataSchema(mode: SchemaMode) {
           )
         : downloads,
     dockerhub_star_contribution: nonNegativeNumberSchema.optional(),
+    github_contributors_overflow: z
+      .object({
+        repository_id: nonEmptyStringSchema,
+        checked_at: z.iso.datetime()
+      })
+      .optional(),
     github_unavailable: z.enum(['not_found', 'blocked']).optional(),
     github_block_reason: z.enum(['dmca', 'tos', 'legal', 'other']).optional(),
     commercial: z.boolean().optional()

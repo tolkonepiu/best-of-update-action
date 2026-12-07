@@ -342,6 +342,7 @@ export class MarkdownRenderer {
       if (presentation.showWhen === 'id' ? !id : !href) continue
       const details = metrics.flatMap((metric) => {
         if (!metric.value) return []
+        if (metric.kind === 'text') return [metricText(metric.value)]
         if (metric.kind === 'number')
           return [
             `${metricText(metric.icon)} ${compact(metric.value)}${metricText(metric.suffix ?? '')}`

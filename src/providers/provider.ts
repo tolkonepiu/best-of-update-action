@@ -11,6 +11,7 @@ export interface ProviderContext {
 
 export type ProviderMetric =
   | { kind: 'number'; icon: string; value?: number; suffix?: string }
+  | { kind: 'text'; value: string }
   | { kind: 'date'; value?: string }
 
 /** A provider's identity and metrics for one project. */

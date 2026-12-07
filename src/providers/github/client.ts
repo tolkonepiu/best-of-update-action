@@ -32,6 +32,9 @@ const MAX_RATE_LIMIT_RETRIES = 2
 const MAX_RATE_LIMIT_WAIT_SECONDS = 300
 
 type BlockReason = NonNullable<ProjectMetadata['github_block_reason']>
+type ContributorsOverflow = NonNullable<
+  ProjectMetadata['github_contributors_overflow']
+>
 
 class RepositoryNotFoundError extends Error {}
 
@@ -72,7 +75,7 @@ interface Repository {
   releaseCount: number
   releases: Release[]
   licenseUrl?: string
-  contributors?: number
+  contributors: { count?: number; overflow?: ContributorsOverflow }
 }
 
 type ReleaseDownloads =
@@ -119,15 +122,25 @@ export class GitHubClient {
   private readonly dependencies: Dependencies
   private readonly pacing: GitHubPacing
   private readonly http: HttpClient
+  private readonly contributorOverflows = new Map<
+    string,
+    ContributorsOverflow
+  >()
 
   constructor(
     token: string,
     dependencies: Dependencies = {},
     clock?: GitHubClock,
-    http = new HttpClient(dependencies)
+    http = new HttpClient(dependencies),
+    previous: readonly Project[] = []
   ) {
     this.token = token
     this.http = http
+    for (const project of previous) {
+      const observation = project.metadata?.github_contributors_overflow
+      if (observation)
+        this.contributorOverflows.set(observation.repository_id, observation)
+    }
     this.dependencies = dependencies
     this.pacing = new GitHubPacing(dependencies, clock)
     const onLimit =
@@ -199,6 +212,7 @@ export class GitHubClient {
     const p = copyProject(project)
     const metadata = p.metadata!
     delete metadata.github_block_reason
+    delete metadata.github_contributors_overflow
     metadata.github_unavailable = blockReason ? 'blocked' : 'not_found'
     if (blockReason) metadata.github_block_reason = blockReason
     this.dependencies.warn?.(
@@ -278,7 +292,7 @@ export class GitHubClient {
       releaseCount: Math.max(core.releases.totalCount, releases.length),
       releases,
       licenseUrl: await this.collectLicenseUrl(id, repo),
-      contributors: await this.collectContributors(id, repo)
+      contributors: await this.collectContributors(id, repo, core.id, now)
     }
   }
 
@@ -339,26 +353,43 @@ export class GitHubClient {
     }
   }
 
-  private async collectContributors(id: string, repo: Repo) {
+  private async collectContributors(
+    id: string,
+    repo: Repo,
+    repositoryId: string,
+    now: Date
+  ) {
+    const observation = this.contributorOverflows.get(repositoryId)
+    if (observation) {
+      const age = now.getTime() - Date.parse(observation.checked_at)
+      if (age >= 0 && age < 30 * 86_400_000) return { overflow: observation }
+    }
     try {
-      return listCount(
-        await this.request(
-          id,
-          'GET /repos/{owner}/{repo}/contributors',
-          { ...repo, per_page: 1, anon: 'true' },
-          contributorsSchema,
-          'contributor'
+      return {
+        count: listCount(
+          await this.request(
+            id,
+            'GET /repos/{owner}/{repo}/contributors',
+            { ...repo, per_page: 1, anon: 'true' },
+            contributorsSchema,
+            'contributor'
+          )
         )
-      )
+      }
     } catch (error) {
       if (
         error instanceof GitHubRequestError &&
         contributorsOverflowSchema.safeParse(error.cause).success
       ) {
         this.dependencies.warn?.(
-          `GitHub contributor count unavailable for ${id}: contributor list too large`
+          `GitHub contributor list too large for ${id}; recording the GitHub limit`
         )
-        return undefined
+        return {
+          overflow: {
+            repository_id: repositoryId,
+            checked_at: now.toISOString()
+          }
+        }
       }
       throw error
     }
@@ -370,6 +401,9 @@ export class GitHubClient {
     const metadata = p.metadata!
     delete metadata.github_unavailable
     delete metadata.github_block_reason
+    delete metadata.github_contributors_overflow
+    if (repository.contributors.overflow)
+      metadata.github_contributors_overflow = repository.contributors.overflow
     p.github_url = `https://github.com/${project.github_id}`
     if (!p.description?.trim() && r.description?.trim())
       p.description = r.description
@@ -399,7 +433,7 @@ export class GitHubClient {
     maximum(p, 'pr_count', r.pullRequests.totalCount)
     maximum(p, 'open_issue_count', r.openIssues.totalCount)
     maximum(p, 'closed_issue_count', r.closedIssues.totalCount)
-    maximum(p, 'contributor_count', repository.contributors)
+    maximum(p, 'contributor_count', repository.contributors.count)
     maximum(p, 'release_count', repository.releaseCount)
     for (const release of repository.releases) {
       if (

@@ -173,7 +173,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
     options.token ?? '',
     { warn: options.warn },
     now,
-    abort.signal
+    abort.signal,
+    previous
   )
   const enriched = await collectMetadata(
     document.projects,

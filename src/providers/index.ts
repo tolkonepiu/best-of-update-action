@@ -5,6 +5,7 @@ import { GitHubProvider } from './github/provider.ts'
 import { NpmProvider } from './npm.ts'
 import type { ProviderContext } from './provider.ts'
 import { PypiProvider } from './pypi.ts'
+import type { Project } from '../model.ts'
 
 export * from './provider.ts'
 export {
@@ -27,14 +28,15 @@ export function createProviderContext(
   token: string,
   deps: Dependencies = {},
   now: Date = new Date(),
-  signal: AbortSignal | undefined = deps.signal
+  signal: AbortSignal | undefined = deps.signal,
+  previous: readonly Project[] = []
 ): ProviderContext {
   deps = { ...deps, signal }
   const http = new HttpClient(deps)
   return {
     now,
     http,
-    github: new GitHubClient(token, deps, undefined, http),
+    github: new GitHubClient(token, deps, undefined, http, previous),
     signal
   }
 }
