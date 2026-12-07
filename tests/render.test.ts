@@ -427,6 +427,24 @@ test('README restores ordinary hidden projects but changes and all output omit u
   assert.ok(!changes.includes('Hidden child'))
 })
 
+test('category subtitles from folded YAML render as Markdown emphasis', () => {
+  const doc = parseDocument(`
+projects: []
+categories:
+  - category: tools
+    title: Tools
+    subtitle: >
+      Guides & tools
+      for Nix and NixOS
+`)
+
+  assert.ok(
+    renderList(doc, [], { now }).includes(
+      '\n_Guides &amp; tools for Nix and NixOS_\n'
+    )
+  )
+})
+
 test('legacy hidden and grouped README fixture and visible-only changes', () => {
   const doc = document()
   doc.configuration.use_homepage = true
