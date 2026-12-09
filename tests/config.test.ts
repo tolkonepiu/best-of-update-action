@@ -455,8 +455,8 @@ projects:
   )
 })
 
-test('YAML normalizes absent, null and blank names/descriptions without trimming nonblank text', () => {
-  for (const value of [undefined, null, '', ' \t\n ', '  Keep this text  ']) {
+test('YAML trims project names and descriptions and treats blank or null values as unset', () => {
+  for (const value of [undefined, null, '', ' \t\n ', '  Keep  this text  ']) {
     const text = JSON.stringify({
       projects: [
         {
@@ -473,8 +473,7 @@ test('YAML normalizes absent, null and blank names/descriptions without trimming
     })
     const { projects } = parseDocument(text)
     for (const project of projects) {
-      const expected =
-        typeof value === 'string' && value.trim() ? value : undefined
+      const expected = value?.trim() || undefined
       assert.equal(project.name, expected ?? project.github_id)
       assert.equal(project.description, expected)
     }
@@ -492,6 +491,31 @@ test('YAML normalizes absent, null and blank names/descriptions without trimming
     assert.throws(() =>
       parseDocument(`projects: [{github_id: owner/demo, ${field}: null}]`)
     )
+})
+
+test('YAML trims shared nonempty strings before validating and matching references', () => {
+  const { configuration, projects, labels, categories } = parseDocument(`
+configuration: {output_file: "  output.md  ", allowed_licenses: ["  MIT  "]}
+projects:
+  - github_id: "  Owner/Demo  "
+    created_at: "  2026-12-03  "
+    category: "  tools  "
+    labels: ["  demo  "]
+labels: [{label: "  demo  ", description: "  Label  details  "}]
+categories: [{category: "  tools  ", title: "  Tools  ", subtitle: "  Category  details  "}]
+`)
+
+  assert.equal(configuration.output_file, 'output.md')
+  assert.deepEqual(configuration.allowed_licenses, ['MIT'])
+  assert.equal(projects[0].github_id, 'Owner/Demo')
+  assert.equal(projects[0].created_at, '2026-12-03')
+  assert.equal(projects[0].category, 'tools')
+  assert.deepEqual(projects[0].labels, ['demo'])
+  assert.equal(labels[0].label, 'demo')
+  assert.equal(labels[0].description, 'Label  details')
+  assert.equal(categories[0].category, 'tools')
+  assert.equal(categories[0].title, 'Tools')
+  assert.equal(categories[0].subtitle, 'Category  details')
 })
 
 test('schema errors list every issue with its path', () => {

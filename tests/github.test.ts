@@ -194,7 +194,11 @@ test('a short YAML description wins over the GitHub description', async () => {
 })
 
 test('blank YAML descriptions use the GitHub description', async () => {
-  const source = provider({ fetch: fixture() })
+  const source = provider({
+    fetch: fixture({
+      repo: repository({ description: '  Repository description \t' })
+    })
+  })
   for (const value of ['', "''", "'   '", 'null']) {
     const [configured] = parseDocument(
       `projects:\n  - github_id: owner/repo\n    description: ${value}`
@@ -920,6 +924,7 @@ test('canonical identities route every followup without mutating the YAML identi
     'https://evil.org/a',
     'owner/../bad',
     'owner/repo/extra',
+    ' canonical/Repo ',
     'owner/a?secret'
   ]) {
     const calls: string[] = []

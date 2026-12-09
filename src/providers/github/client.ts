@@ -83,7 +83,8 @@ type ReleaseDownloads =
   | { status: 'incomplete' }
 
 function repoOf(id: string): Repo {
-  if (!githubIdSchema.safeParse(id).success)
+  const parsed = githubIdSchema.safeParse(id)
+  if (!parsed.success || parsed.data !== id)
     throw new Error('Invalid GitHub repository ID')
   const [owner, repo] = id.split('/')
   return { owner, repo }
@@ -405,8 +406,8 @@ export class GitHubClient {
     if (repository.contributors.overflow)
       metadata.github_contributors_overflow = repository.contributors.overflow
     p.github_url = `https://github.com/${project.github_id}`
-    if (!p.description?.trim() && r.description?.trim())
-      p.description = r.description
+    const description = p.description?.trim() || r.description?.trim()
+    if (description) p.description = description
     p.homepage = validUrl(r.homepageUrl) ? r.homepageUrl : undefined
     p.license = r.licenseInfo?.spdxId?.trim() || undefined
     p.license_url = repository.licenseUrl

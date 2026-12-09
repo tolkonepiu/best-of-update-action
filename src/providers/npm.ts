@@ -82,7 +82,8 @@ export class NpmProvider extends PackageProvider {
 
   async enrich(project: Project, { http }: ProviderContext): Promise<Project> {
     const id = nonEmptyStringSchema.parse(project.npm_id)
-    if (!npmName.safeParse(id).success) throw new Error('Invalid npm ID')
+    if (id !== project.npm_id || !npmName.safeParse(id).success)
+      throw new Error('Invalid npm ID')
     const encoded = encodeURIComponent(id)
     const p = copyProject(project)
     p.npm_url ||= `https://www.npmjs.com/package/${encoded}`

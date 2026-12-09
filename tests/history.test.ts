@@ -81,6 +81,16 @@ test('CSV roundtrip preserves all flat rows, exact identities and metadata JSON'
   )
 })
 
+test('CSV history trims project text without changing case or internal whitespace', () => {
+  const [project] = parseHistory(
+    'github_id,name,description\n  Owner/Example  ,  Display  name  ," \tFirst  line\nsecond line \n"\n'
+  )
+
+  assert.equal(project.github_id, 'Owner/Example')
+  assert.equal(project.name, 'Display  name')
+  assert.equal(project.description, 'First  line\nsecond line')
+})
+
 test('CSV stores scores with one decimal without rounding the in-memory sort key', () => {
   const projects: Project[] = [
     {
