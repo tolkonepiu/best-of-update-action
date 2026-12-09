@@ -11,7 +11,8 @@ export const timestamp = z
 
 export const nonEmptyStringSchema = z
   .string()
-  .refine((value) => !!value.trim(), 'Must be a non-empty string')
+  .trim()
+  .min(1, 'Must be a non-empty string')
 
 export const nonNegativeNumberSchema = z.number().nonnegative()
 

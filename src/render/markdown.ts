@@ -209,7 +209,7 @@ export class MarkdownRenderer {
           ? `## ${text(category.title)}\n\n`
           : `<h2 id='${this.categoryAnchor(category)}'>${text(category.title)}</h2>\n\n`
       result += `<a href="${config.generate_toc ? '#contents' : '#'}"><img align="right" width="15" height="15" src="https://raw.githubusercontent.com/primer/octicons/main/icons/arrow-up-16.svg" alt="Back to top"></a>\n\n`
-      if (category.subtitle) result += `_${text(category.subtitle).trim()}_\n\n`
+      if (category.subtitle) result += `_${text(category.subtitle)}_\n\n`
       const entries = byCategory.get(category.category) ?? []
       for (const project of entries.filter((item) => item.show !== false))
         result += this.row(project)

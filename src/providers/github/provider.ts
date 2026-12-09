@@ -40,9 +40,8 @@ export class GitHubProvider extends Provider {
   }
 
   href(id: string): string | undefined {
-    return githubIdSchema.safeParse(id).success
-      ? `https://github.com/${id}`
-      : undefined
+    const parsed = githubIdSchema.safeParse(id)
+    return parsed.success ? `https://github.com/${parsed.data}` : undefined
   }
 
   enrich(project: Project, { github, now }: ProviderContext): Promise<Project> {
