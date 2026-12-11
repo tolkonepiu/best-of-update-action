@@ -88,8 +88,8 @@ function metrics(project: Project, config: Config, now: Date): string {
   )
     parts.push('🐣')
   else if (project.metadata?.commercial === true) parts.push('💲')
-  else if (project.trending) parts.push(project.trending > 0 ? '📈' : '📉')
-  else if (project.new_addition) parts.push('➕')
+  if (project.trending) parts.push(project.trending > 0 ? '📈' : '📉')
+  if (project.new_addition) parts.push('➕')
   if (project.archived) parts.push('🗄️')
   return parts.length ? ` (${parts.join(' · ')})` : ''
 }
