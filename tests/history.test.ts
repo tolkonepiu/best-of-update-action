@@ -152,9 +152,7 @@ test('history strips prototype-named columns and safely preserves custom metadat
   const prototype = Object.getOwnPropertyDescriptors(Object.prototype)
   for (const key of ['__proto__', 'constructor', 'toString']) {
     const projects = parseHistory(`github_id,${key}\nowner/example,legacy\n`)
-    assert.deepEqual(projects, [
-      { github_id: 'owner/example', name: 'owner/example' }
-    ])
+    assert.deepEqual(projects, [{ github_id: 'owner/example' }])
     assert.ok(!Object.hasOwn(projects[0], key))
     assert.equal(Object.getPrototypeOf(projects[0]), Object.prototype)
     assert.deepEqual(parseHistory(writeHistory(projects)), projects)
@@ -287,10 +285,20 @@ test('changes flatten eligible grouped children only, cap directions, skip >10, 
   assert.equal(changes.added[0]!.new_addition, true)
 })
 
-test('history defaults the display name to the GitHub ID', () => {
+test('history leaves unset names empty and preserves explicit names', () => {
   assert.deepEqual(parseHistory('github_id\nOwner/Repo\n'), [
-    { github_id: 'Owner/Repo', name: 'Owner/Repo' }
+    { github_id: 'Owner/Repo' }
   ])
+  const projects = [
+    { github_id: 'Owner/Repo' },
+    { github_id: 'Owner/Other', name: 'Owner/Other' }
+  ]
+  const csv = writeHistory(projects)
+  assert.equal(
+    csv,
+    'name,projectrank,show,github_id\n,,,Owner/Repo\nOwner/Other,,,Owner/Other\n'
+  )
+  assert.deepEqual(parseHistory(csv), projects)
 })
 
 test('history skips rows without a GitHub ID regardless of the GitLab ID', () => {
@@ -301,8 +309,8 @@ test('history skips rows without a GitHub ID regardless of the GitLab ID', () =>
     ',,25\n' +
     'lf-/nix-otel,owner/mirror,30\n'
   assert.deepEqual(parseHistory(csv), [
-    { github_id: 'lf-/nix-doc', name: 'lf-/nix-doc', projectrank: 10 },
-    { github_id: 'lf-/nix-otel', name: 'lf-/nix-otel', projectrank: 30 }
+    { github_id: 'lf-/nix-doc', projectrank: 10 },
+    { github_id: 'lf-/nix-otel', projectrank: 30 }
   ])
   assert.deepEqual(parseHistory('name\nNo GitHub column\n'), [])
   assert.deepEqual(parseHistory('github_id,name\n,No GitHub ID\n'), [])

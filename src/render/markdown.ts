@@ -273,7 +273,9 @@ export class MarkdownRenderer {
     const { config } = this
     const { badges, licenseLength } = this.badges(project)
     const metric = metrics(project, config, this.now)
-    const displayName = project.name?.trim() ? project.name : project.github_id
+    const displayName = project.name?.trim()
+      ? project.name
+      : (project.updated_github_id ?? project.github_id)
     const width = Math.max(
       config.max_description_length,
       105 -
