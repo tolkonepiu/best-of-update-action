@@ -66,6 +66,38 @@ test('empty display names use the GitHub ID in the list and changes', () => {
   }
 })
 
+test('renamed repositories use the current GitHub name and URL without replacing custom names', () => {
+  const repo = {
+    github_id: 'old/repo',
+    updated_github_id: 'NewOwner/NewRepo',
+    github_url: 'https://github.com/old/repo',
+    homepage: 'https://example.org/project'
+  }
+  const canonicalUrl = 'https://github.com/NewOwner/NewRepo'
+  for (const name of [undefined, repo.github_id, 'Custom name']) {
+    const doc = parseDocument(
+      JSON.stringify({ projects: [{ github_id: repo.github_id, name }] })
+    )
+    const project = { ...doc.projects[0], ...repo }
+    for (const useHomepage of [false, true]) {
+      doc.configuration.use_homepage = useHomepage
+      const href = useHomepage ? repo.homepage : canonicalUrl
+      const label = name ?? repo.updated_github_id
+      const expected = `<a href="${href}">${label}</a>`
+      const list = renderList(doc, [project], { now })
+      const changes = renderChanges(
+        { up: [], down: [], added: [project] },
+        doc,
+        now
+      )
+      assert.ok(list.includes(expected), expected)
+      assert.ok(changes.includes(expected), expected)
+      assert.ok(list.includes(`[GitHub](${canonicalUrl})`))
+      assert.ok(!list.includes(repo.github_url))
+    }
+  }
+})
+
 test('list options: categories, TOC, legend, labels, status, description, trusted templates', () => {
   const doc = document()
   doc.configuration.category_heading = 'robust'

@@ -355,7 +355,6 @@ test('reject manual package IDs in root and nested YAML while retaining internal
     parseDocument(JSON.stringify({ projects: [manualMetrics] })).projects[0],
     {
       ...manualMetrics,
-      name: 'owner/demo',
       category: 'others'
     }
   )
@@ -435,7 +434,7 @@ projects:
   assert.deepEqual(
     projects.map(({ github_id, name }) => [github_id, name]),
     [
-      ['Owner/Repo', 'Owner/Repo'],
+      ['Owner/Repo', undefined],
       ['owner/another', 'Owner/Repo']
     ]
   )
@@ -474,7 +473,7 @@ test('YAML trims project names and descriptions and treats blank or null values 
     const { projects } = parseDocument(text)
     for (const project of projects) {
       const expected = value?.trim() || undefined
-      assert.equal(project.name, expected ?? project.github_id)
+      assert.equal(project.name, expected)
       assert.equal(project.description, expected)
     }
   }

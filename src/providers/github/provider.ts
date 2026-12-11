@@ -18,7 +18,8 @@ export class GitHubProvider extends Provider {
         : undefined
     return {
       id: p.github_id,
-      url: p.github_url,
+      url:
+        (p.updated_github_id && this.href(p.updated_github_id)) || p.github_url,
       metrics: [
         p.metadata?.github_contributors_overflow
           ? { kind: 'text', value: '👨‍💻 A lot' }

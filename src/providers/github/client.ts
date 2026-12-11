@@ -411,11 +411,9 @@ export class GitHubClient {
     p.homepage = validUrl(r.homepageUrl) ? r.homepageUrl : undefined
     p.license = r.licenseInfo?.spdxId?.trim() || undefined
     p.license_url = repository.licenseUrl
-    if (
-      r.nameWithOwner &&
-      r.nameWithOwner.toLowerCase() !== project.github_id.toLowerCase()
-    )
+    if (r.nameWithOwner && r.nameWithOwner !== project.github_id)
       p.updated_github_id = r.nameWithOwner
+    else delete p.updated_github_id
     if (r.isArchived !== undefined) p.archived = r.isArchived
     mergeDate(p, 'created_at', r.createdAt)
     mergeDate(p, 'updated_at', r.pushedAt)

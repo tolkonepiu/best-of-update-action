@@ -903,19 +903,19 @@ for (const failure of [500, 502, 503, 504, 'transport', 'exhausted'] as const) {
 }
 
 test('canonical identities route every followup without mutating the YAML identity or rank', async () => {
-  {
+  for (const canonical of ['canonical/Repo', 'owner/Repo']) {
     const calls: string[] = []
-    const repo = repository({ nameWithOwner: 'canonical/Repo' })
+    const repo = repository({ nameWithOwner: canonical })
     const result = await provider({
       fetch: fixture({ repo, calls })
     }).enrich(project, now)
     assert.equal(result.github_id, 'owner/repo')
-    assert.equal(result.updated_github_id, 'canonical/Repo')
+    assert.equal(result.updated_github_id, canonical)
     assert.equal(result.github_url, 'https://github.com/owner/repo')
     assert.ok(
       calls
         .filter((call) => !call.startsWith('/graphql'))
-        .every((call) => call.startsWith('/repos/canonical/Repo/'))
+        .every((call) => call.startsWith(`/repos/${canonical}/`))
     )
     assert.equal(result.commit_count, 80)
     assert.equal(result.monthly_downloads, 30)
@@ -936,14 +936,12 @@ test('canonical identities route every followup without mutating the YAML identi
     )
     assert.equal(calls.length, 1)
   }
-  assert.equal(
-    (
-      await provider({
-        fetch: fixture({ repo: repository({ nameWithOwner: null }) })
-      }).enrich(project, now)
-    ).updated_github_id,
-    undefined
-  )
+  for (const nameWithOwner of [null, project.github_id]) {
+    const result = await provider({
+      fetch: fixture({ repo: repository({ nameWithOwner }) })
+    }).enrich({ ...project, updated_github_id: 'stale/repo' }, now)
+    assert.equal(result.updated_github_id, undefined)
+  }
 })
 
 test('null branches skip commit routes; malformed core or later REST failures never merge partial data', async () => {

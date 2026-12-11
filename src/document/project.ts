@@ -161,20 +161,15 @@ const optionalText = z.preprocess(
 )
 
 /** A project entry as written in projects YAML. */
-export const projectSchema: z.ZodType<Project> = z
-  .strictObject({
-    ...projectFieldsSchema.omit(
-      Object.fromEntries(derivedFields.map((field) => [field, true])) as {
-        [K in (typeof derivedFields)[number]]: true
-      }
-    ).shape,
-    name: optionalText,
-    description: optionalText,
-    get projects() {
-      return z.array(projectSchema).optional()
+export const projectSchema: z.ZodType<Project> = z.strictObject({
+  ...projectFieldsSchema.omit(
+    Object.fromEntries(derivedFields.map((field) => [field, true])) as {
+      [K in (typeof derivedFields)[number]]: true
     }
-  })
-  .transform((project) => ({
-    ...project,
-    name: project.name ?? project.github_id
-  }))
+  ).shape,
+  name: optionalText,
+  description: optionalText,
+  get projects() {
+    return z.array(projectSchema).optional()
+  }
+})

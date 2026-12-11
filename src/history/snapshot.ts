@@ -21,7 +21,6 @@ export function parseHistory(csv: string): Project[] {
         Object.entries(record).filter(([, value]) => value !== '')
       )
     )
-    project.name ??= project.github_id
     return Object.fromEntries(
       Object.entries(project).filter(([, value]) => value !== undefined)
     ) as Project
