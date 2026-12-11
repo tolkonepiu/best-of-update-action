@@ -188,23 +188,12 @@ export async function run(options: RunOptions): Promise<RunResult> {
   const display = groupProjects(prepared)
   const visible = visibleProjects(display)
   const detected = getChanges(visible, previous, config)
-  const byId = new Map(
-    [...detected.added, ...detected.up, ...detected.down].map((project) => [
-      project.github_id,
-      project
-    ])
-  )
-  for (const heading of display) {
-    for (const project of [heading, ...(heading.projects ?? [])]) {
-      const markers = byId.get(project.github_id)
-      if (markers?.new_addition !== undefined)
-        project.new_addition = markers.new_addition
-      if (markers?.trending !== undefined) project.trending = markers.trending
-    }
-  }
   const changes = renderChanges(detected, document, now)
   const files = new Map<string, string>([
-    [paths.output, renderList(document, display, { header, footer, now })],
+    [
+      paths.output,
+      renderList(document, display, { header, footer, now, changes: detected })
+    ],
     [paths.updates, changes]
   ])
   if (paths.history) {
