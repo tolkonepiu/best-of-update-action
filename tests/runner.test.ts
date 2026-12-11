@@ -348,6 +348,55 @@ test('README retains filtered projects in collapsed sections while every changes
   assert.equal(rows.find((project) => project.name === 'excluded')?.show, false)
 })
 
+test('README and latest changes show history badges alongside status badges', async (t) => {
+  const root = await workspace(t)
+  await writeFile(
+    path.join(root, 'projects.yaml'),
+    fixture.replace(
+      '    projectrank: 20',
+      '    projectrank: 20\n    metadata: { commercial: true }'
+    ) +
+      `
+  - name: newcomer
+    github_id: example/newcomer
+    created_at: 2026-11-01
+    projectrank: 20
+  - name: collection
+    github_id: example/collection
+    group: true
+    group_id: collection
+    projectrank: 20
+    projects:
+      - name: falling-child
+        github_id: example/falling-child
+        projectrank: 20
+        archived: true
+      - github_id: example/hidden-child
+        projectrank: 1
+`
+  )
+  await mkdir(path.join(root, 'history'))
+  await writeFile(
+    path.join(root, 'history/2026-12-02_projects.csv'),
+    writeHistory([
+      { github_id: 'example/visible', projectrank: 19 },
+      { github_id: 'example/collection', projectrank: 20 },
+      { github_id: 'example/falling-child', projectrank: 21 }
+    ])
+  )
+  const result = await run({ workspace: root, now, providers: [] })
+  for (const file of [result.updates_file, result.output_file]) {
+    const markdown = await readFile(path.join(root, file), 'utf8')
+    assert.match(markdown, />newcomer<\/a><\/b> \([^\n)]*🐣 · ➕\)/, file)
+    assert.match(markdown, />visible<\/a><\/b> \([^\n)]*💲 · 📈\)/, file)
+    assert.match(markdown, />falling-child<\/a><\/b> \([^\n)]*📉 · 🗄️\)/, file)
+  }
+  const readme = await readFile(path.join(root, result.output_file), 'utf8')
+  assert.match(readme, /_1 projects are hidden because/)
+  const csv = await readFile(path.join(root, result.history_file), 'utf8')
+  assert.doesNotMatch(csv.split('\n')[0]!, /\b(?:new_addition|trending)\b/)
+})
+
 test('runner matches historical GitHub aliases despite display renames and ignores future snapshots', async (t) => {
   const root = await workspace(t)
   await writeFile(

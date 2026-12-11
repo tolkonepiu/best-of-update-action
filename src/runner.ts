@@ -187,13 +187,13 @@ export async function run(options: RunOptions): Promise<RunResult> {
   const prepared = prepareProjects(enriched, config, now)
   const display = groupProjects(prepared)
   const visible = visibleProjects(display)
-  const changes = renderChanges(
-    getChanges(visible, previous, config),
-    document,
-    now
-  )
+  const detected = getChanges(visible, previous, config)
+  const changes = renderChanges(detected, document, now)
   const files = new Map<string, string>([
-    [paths.output, renderList(document, display, { header, footer, now })],
+    [
+      paths.output,
+      renderList(document, display, { header, footer, now, changes: detected })
+    ],
     [paths.updates, changes]
   ])
   if (paths.history) {

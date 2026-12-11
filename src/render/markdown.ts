@@ -60,7 +60,12 @@ function projectUrl(
   )
 }
 
-function metrics(project: Project, config: Config, now: Date): string {
+function metrics(
+  project: Project,
+  config: Config,
+  now: Date,
+  change?: Project
+): string {
   const parts: string[] = []
   if (project.projectrank)
     parts.push(
@@ -88,8 +93,9 @@ function metrics(project: Project, config: Config, now: Date): string {
   )
     parts.push('🐣')
   else if (project.metadata?.commercial === true) parts.push('💲')
-  else if (project.trending) parts.push(project.trending > 0 ? '📈' : '📉')
-  else if (project.new_addition) parts.push('➕')
+  const trending = change?.trending ?? project.trending
+  if (trending) parts.push(trending > 0 ? '📈' : '📉')
+  if (change?.new_addition ?? project.new_addition) parts.push('➕')
   if (project.archived) parts.push('🗄️')
   return parts.length ? ` (${parts.join(' · ')})` : ''
 }
@@ -146,16 +152,24 @@ export class MarkdownRenderer {
   private readonly config: Config
   private readonly now: Date
   private readonly presentations: readonly ProviderPresentation[]
+  private readonly changesById?: ReadonlyMap<string, Project>
 
   constructor(
     document: ProjectDocument,
     now: Date = new Date(),
-    presentations: readonly ProviderPresentation[] = defaultProviders
+    presentations: readonly ProviderPresentation[] = defaultProviders,
+    changes?: Changes
   ) {
     this.document = document
     this.config = document.configuration
     this.now = now
     this.presentations = presentations
+    if (changes)
+      this.changesById = new Map(
+        Object.values(changes)
+          .flat()
+          .map((project) => [project.github_id, project])
+      )
   }
 
   list(projects: Project[], header = '', footer = ''): string {
@@ -272,7 +286,12 @@ export class MarkdownRenderer {
       return ''
     const { config } = this
     const { badges, licenseLength } = this.badges(project)
-    const metric = metrics(project, config, this.now)
+    const metric = metrics(
+      project,
+      config,
+      this.now,
+      this.changesById?.get(project.github_id)
+    )
     const displayName = project.name?.trim()
       ? project.name
       : (project.updated_github_id ?? project.github_id)
@@ -377,13 +396,15 @@ export function renderList(
     footer?: string
     now?: Date
     providers?: readonly ProviderPresentation[]
+    changes?: Changes
   } = {}
 ): string {
-  return new MarkdownRenderer(document, options.now, options.providers).list(
-    projects,
-    options.header,
-    options.footer
-  )
+  return new MarkdownRenderer(
+    document,
+    options.now,
+    options.providers,
+    options.changes
+  ).list(projects, options.header, options.footer)
 }
 
 export function renderChanges(
